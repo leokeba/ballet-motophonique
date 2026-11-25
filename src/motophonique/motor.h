@@ -44,6 +44,9 @@ public:
     struct Settings {
         float acceleration = 60;  // rpm/s, up and down; 0 jumps
         float limit = 120;        // rpm: faster speeds are turned at this
+        // How fast a finite move or a ping-pong runs, rpm: the speed the
+        // tree's Move and Ping-pong ask for, still within limit.
+        float moveSpeed = 30;
         // Turns of what the motor turns per motor turn (a pulley's or a
         // gearbox's ratio); 1 for the shaft itself.
         float ratio = 1;
@@ -80,6 +83,9 @@ public:
     void onProgramWritten(std::function<void()> callback);
     float position();
     bool positionValid();
+    // Nothing turning or programmed, held or stopped, and the position known:
+    // what a move or a ping-pong needs before it is asked.
+    bool ready();
     float speed();
     State state();
     float rpm();  // the speed now, as the driver ramps it

@@ -19,15 +19,23 @@ const char* const kLabels[Motors::kMax] = {"Motor 1", "Motor 2", "Motor 3", "Mot
 }  // namespace
 
 void describe(Object& o, MoveRequest& request) {
-    o.value("degrees", request.degrees).range(-3600, 3600).unit("°").doc("Relative output rotation");
-    o.value("maxSpeed", request.maxSpeed).range(0.1, Motor::kMaxRpm).unit("rpm");
-    o.value("acceleration", request.acceleration).range(0.1, 6000).unit("rpm/s");
+    o.value("degrees", request.degrees)
+        .label("Turn by")
+        .range(-3600, 3600)
+        .step(15)
+        .unit("°")
+        .ui("widget", "number")
+        .doc("Turn by, in degrees of output rotation; negative the other way");
 }
 
 void describe(Object& o, PingPongRequest& request) {
-    o.value("span", request.span).range(0.1, 3600).unit("°").doc("Total endpoint-to-endpoint distance");
-    o.value("maxSpeed", request.maxSpeed).range(0.1, Motor::kMaxRpm).unit("rpm");
-    o.value("acceleration", request.acceleration).range(0.1, 6000).unit("rpm/s");
+    o.value("span", request.span)
+        .label("Out and back")
+        .range(0.1, 3600)
+        .step(15)
+        .unit("°")
+        .ui("widget", "number")
+        .doc("Out from here this far and back, repeating until stopped, starting in the positive direction");
 }
 
 void Motors::stopAll() {
@@ -44,11 +52,6 @@ void describe(Object& o, Motor& m) {
         .watch()
         .doc("Turns per minute, negative the other way, 0 stops and holds. Not stored: the motor boots "
              "stopped, its driver off. Faster than the limit turns at the limit");
-    o.value("rpm", [&m] { return m.rpm(); })
-        .unit("rpm")
-        .ui("precision", 1)
-        .watch()
-        .doc("The speed now, as ramped. Approximate: the driver's clock isn't calibrated");
     o.value("state", [&m] { return m.state(); },
             {"stopped", "absent", "settling", "running", "stopping", "holding", "moving", "pingPong", "halted"})
         .watch()
@@ -56,6 +59,11 @@ void describe(Object& o, Motor& m) {
              "the driver doesn't answer. moving: a finite relative move. pingPong: moving between endpoints until "
              "stopped. halted: the driver was disabled underneath; write a speed again. stopped "
              "with a speed: waiting for the motor to coast down at boot");
+    o.value("rpm", [&m] { return m.rpm(); })
+        .unit("rpm")
+        .ui("precision", 1)
+        .watch()
+        .doc("The speed now, as ramped. Approximate: the driver's clock isn't calibrated");
     o.value("position", [&m] { return m.position(); })
         .unit("°")
         .watch()
@@ -63,29 +71,60 @@ void describe(Object& o, Motor& m) {
     o.value("positionValid", [&m] { return m.positionValid(); })
         .watch()
         .doc("False if untracked continuous motion or an interruption made the commanded position uncertain");
+    o.value("ready", [&m] { return m.ready(); })
+        .ui("widget", "led")
+        .watch()
+        .doc("Stopped or holding with a known position: what Move and Ping-pong wait for, their buttons greyed "
+             "while the motor turns, ramps or moves");
+
+    // One speed and one ramp for every move: the same numbers the manual
+    // speed obeys.
+    setting(o, "moveSpeed", m, s.moveSpeed)
+        .range(0.1, Motor::kMaxRpm)
+        .step(0.1)
+        .unit("rpm")
+        .persist()
+        .doc("How fast Move and Ping-pong turn, still within limit");
+    setting(o, "acceleration", m, s.acceleration)
+        .range(0, 6000)
+        .step(1)
+        .unit("rpm/s")
+        .persist()
+        .doc("Up and down; 0 jumps. Sets the driver's ramp, and each move's");
+    setting(o, "limit", m, s.limit)
+        .range(0, Motor::kMaxRpm)
+        .step(0.1)
+        .unit("rpm")
+        .persist()
+        .doc("The fastest the motor turns, either way, whatever speed is asked");
+
     o.action("move", [&m](const MoveRequest& request) -> tesser::Check {
-         if (m.moveDegrees(request.degrees, request.maxSpeed, request.acceleration)) return tesser::Check::ok();
+         if (m.moveDegrees(request.degrees, m.settings.moveSpeed, m.settings.acceleration)) return tesser::Check::ok();
          return tesser::Check::fail(
              tesser::Status::NotAllowed,
              "move refused: requires an idle step/dir motor, valid position, and supported settings");
      })
         .label("Move")
         .writeAccess(Access::User)
-        .doc("Move by a relative number of degrees at maxSpeed, with the given acceleration");
+        .ui("enabledWhen", "ready=true")
+        .doc("Turn by the degrees, at Move speed and acceleration");
     o.action("pingPong", [&m](const PingPongRequest& request) -> tesser::Check {
-         if (m.pingPong(request.span, request.maxSpeed, request.acceleration)) return tesser::Check::ok();
+         if (m.pingPong(request.span, m.settings.moveSpeed, m.settings.acceleration)) return tesser::Check::ok();
          return tesser::Check::fail(
              tesser::Status::NotAllowed,
              "ping-pong refused: requires an idle step/dir motor, valid position, and supported settings");
      })
         .label("Ping-pong")
         .writeAccess(Access::User)
-        .doc("Start at the current position and alternate across span degrees until stopped");
+        .ui("enabledWhen", "ready=true")
+        .doc("From the current position, span degrees out in the positive direction and back, repeating until "
+             "stopped");
     o.action("hold", [&m] {
           m.setSpeed(0);
      })
         .label("Stop")
         .writeAccess(Access::User)
+        .ui("enabledWhen", "ready=false")
         .doc("To 0: ends a move or ping-pong, ramps down and holds, the driver left on at its hold current");
     o.action("zeroPosition", [&m, &o] {
          if (!m.zeroPosition()) {
@@ -98,19 +137,8 @@ void describe(Object& o, Motor& m) {
      })
         .label("Re-zero position")
         .writeAccess(Access::Admin)
+        .ui("enabledWhen", "state=holding")
         .doc("Declare the current held position to be 0°; does not move or home the motor");
-    setting(o, "acceleration", m, s.acceleration)
-        .range(0, 6000)
-        .step(1)
-        .unit("rpm/s")
-        .persist()
-        .doc("Up and down; 0 jumps. Sets the driver's ramp");
-    setting(o, "limit", m, s.limit)
-        .range(0, Motor::kMaxRpm)
-        .step(0.1)
-        .unit("rpm")
-        .persist()
-        .doc("The fastest the motor turns, either way, whatever speed is asked");
 
     auto& mech = o.object("mechanics")
                      .label("Mechanics")
@@ -163,16 +191,6 @@ void mountTree(tesser::Api& api, Motors& motors, tessermotion::Motion& motion, c
     for (int i = 0; i < motors.count && i < Motors::kMax; i++) {
         auto* motor = static_cast<Object*>(tree.child(kNames[i]));
         if (!motor) continue;
-        if (describeMotorDrive) describeMotorDrive(*motor, i);
-        // The motor claims its drive at begin(): the drive's raw controls are
-        // dead here. Hide the ones the tree replaces — stop (Stop does it
-        // through the motor), moveRelative (Move and Ping-pong) and the ramp
-        // (acceleration sets it, every tick) — leaving enabled and velocity
-        // as readouts, disabled by their own claim hints.
-        for (const char* name : {"stop", "moveRelative"}) {
-            if (tesser::Node* node = motor->child(name)) static_cast<tesser::ActionNode*>(node)->ui("visibleWhen", "claimed=false");
-        }
-        if (tesser::Node* ramp = motor->child("ramp")) static_cast<Object*>(ramp)->ui("visibleWhen", "claimed=false");
         tesser::Node* speed = motor->child("speed");
         if (!speed) continue;
         Motor& m = motors.items[i];
@@ -191,6 +209,14 @@ void mountTree(tesser::Api& api, Motors& motors, tessermotion::Motion& motion, c
         describeDrive(driver, i);
         // The motor claims the chip at begin(): its ramp is dead here too.
         driver.object("ramp").ui("visibleWhen", "claimed=false");
+        // The step and direction generator that turns this chip, with the
+        // motor's readings of it (position, move state, pulses): a drive's
+        // internals live under its drive, not on the motor's page (§6, §7).
+        // Its raw controls stay, disabled by the motor's claim.
+        if (describeMotorDrive) {
+            auto& generator = driver.object("step").label("Step and direction");
+            describeMotorDrive(generator, i);
+        }
     }
     api.mount("motion", motion).label("Control loop").ui("icon", "chart").ui("group", "Hardware");
 }

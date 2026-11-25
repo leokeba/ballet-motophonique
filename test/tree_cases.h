@@ -46,6 +46,15 @@ struct StepDirTreeRig {
         api.handle(req, reply);
         return reply.body;
     }
+
+    Status status(const char* path) {
+        tesser::Request req;
+        req.op = tesser::Op::Get;
+        req.path = path;
+        tesser::StringReply reply;
+        api.handle(req, reply);
+        return reply.status;
+    }
 };
 
 }  // namespace
@@ -61,10 +70,12 @@ TEST(tree_declares_cleanly) {
     CHECK(r.get("/motion").status == Status::Ok);
 }
 
-TEST(step_dir_diagnostics_are_exposed_under_the_motor) {
+TEST(step_dir_diagnostics_are_exposed_under_the_driver) {
     StepDirTreeRig r;
-    CHECK_EQ(r.get("/motors/1/pulseOutputReady"), "true");
-    CHECK_EQ(r.get("/motors/1/pulseStartFailures"), "0");
+    CHECK_EQ(r.get("/drivers/1/step/pulseOutputReady"), "true");
+    CHECK_EQ(r.get("/drivers/1/step/pulseStartFailures"), "0");
+    CHECK_EQ(r.status("/motors/1/pulseOutputReady"), Status::NotFound);
+    CHECK_EQ(r.status("/drivers/1/step/commandedPosition256"), Status::Ok);
 }
 
 TEST(tree_validates) {
@@ -106,7 +117,7 @@ TEST(tree_persists_settings_not_the_speed) {
     std::string stored;
     {
         Rig r;
-        CHECK(r.set("/motors/1", R"({"speed":-90,"acceleration":20,"limit":300})").status == Status::Ok);
+        CHECK(r.set("/motors/1", R"({"speed":-90,"acceleration":20,"limit":300,"moveSpeed":45})").status == Status::Ok);
         CHECK(r.set("/motors/1/mechanics", R"({"ratio":0.5,"stepsPerTurn":400})").status == Status::Ok);
         CHECK(r.set("/motors/2/start", R"({"settle":250,"coast":5000})").status == Status::Ok);
         CHECK(r.set("/drivers/2/config/runCurrent", "0.8").status == Status::Ok);
@@ -120,6 +131,7 @@ TEST(tree_persists_settings_not_the_speed) {
     CHECK_EQ(r.motor[0].speed(), 0.0f);  // a motor boots stopped
     CHECK_EQ(r.motor[0].settings.acceleration, 20.0f);
     CHECK_EQ(r.motor[0].settings.limit, 300.0f);
+    CHECK_EQ(r.motor[0].settings.moveSpeed, 45.0f);
     CHECK_EQ(r.motor[0].settings.ratio, 0.5f);
     CHECK_EQ(r.motor[0].settings.stepsPerTurn, 400);
     CHECK_EQ(r.motor[1].settings.settleMs, 250u);

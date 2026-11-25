@@ -105,7 +105,7 @@ TEST(motor_degrees_reject_invalid_or_unrepresentable_commands) {
 TEST(motor_tree_runs_relative_degree_moves) {
     StepDirMotorRig r;
     CHECK(r.motor.positionValid());
-    CHECK(r.call("/motors/1/move", "{\"degrees\":90,\"maxSpeed\":30,\"acceleration\":60}") ==
+    CHECK(r.call("/motors/1/move", "{\"degrees\":90}") ==
           tesser::Status::Ok);
     r.tick(3);
     CHECK(r.output.running());
@@ -115,7 +115,7 @@ TEST(motor_tree_runs_relative_degree_moves) {
     CHECK(r.motor.positionValid());
     CHECK(near(r.motor.position(), 90, 0.001));
 
-    CHECK(r.call("/motors/1/move", "{\"degrees\":-45,\"maxSpeed\":30,\"acceleration\":60}") ==
+    CHECK(r.call("/motors/1/move", "{\"degrees\":-45}") ==
           tesser::Status::Ok);
     r.tick(2);
     CHECK(r.output.running());
@@ -127,7 +127,7 @@ TEST(motor_tree_runs_relative_degree_moves) {
 TEST(motor_relative_moves_obey_the_saved_speed_limit) {
     StepDirMotorRig r;
     r.motor.settings.limit = 10;
-    CHECK(r.call("/motors/1/move", "{\"degrees\":90,\"maxSpeed\":30,\"acceleration\":60}") ==
+    CHECK(r.call("/motors/1/move", "{\"degrees\":90}") ==
           tesser::Status::Ok);
     r.tick(3);
     CHECK_EQ(r.output.pump(20000), 12800u);
@@ -138,9 +138,47 @@ TEST(motor_relative_moves_obey_the_saved_speed_limit) {
     CHECK(shortestPeriod >= 1172u);  // 10 rpm at 256 microsteps, not the requested 30
 }
 
+TEST(motor_moves_run_at_the_saved_move_speed) {
+    StepDirMotorRig r;
+    r.motor.settings.moveSpeed = 5;
+    CHECK(r.call("/motors/1/move", "{\"degrees\":90}") == tesser::Status::Ok);
+    r.tick(3);
+    CHECK_EQ(r.output.pump(20000), 12800u);
+    uint32_t shortestPeriod = UINT32_MAX;
+    for (uint32_t period : r.output.periods) {
+        if (period < shortestPeriod) shortestPeriod = period;
+    }
+    CHECK(shortestPeriod >= 233u);  // 5 rpm at 256 microsteps, not the default 30
+}
+
+TEST(motor_is_ready_only_between_moves) {
+    StepDirMotorRig r;
+    CHECK(r.motor.ready());
+    CHECK(r.call("/motors/1/move", "{\"degrees\":360}") == tesser::Status::Ok);
+    CHECK(!r.motor.ready());
+    r.tick(3);
+    CHECK(!r.motor.ready());
+    r.output.pump(20000);
+    r.tick(1);
+    CHECK(r.motor.state() == State::Moving);
+    CHECK(!r.motor.ready());
+    for (int i = 0; i < 100 && r.motor.state() == State::Moving; ++i) {
+        r.output.pump(20000);
+        r.tick();
+    }
+    CHECK(r.motor.state() == State::Holding);
+    CHECK(r.motor.ready());
+
+    // A speed other than 0 means it isn't ready to be moved yet; 0 again is.
+    r.motor.setSpeed(30);
+    CHECK(!r.motor.ready());
+    r.motor.setSpeed(0);
+    CHECK(r.motor.ready());
+}
+
 TEST(motor_tree_ping_pongs_across_span_and_stop_cancels_cleanly) {
     StepDirMotorRig r;
-    CHECK(r.call("/motors/1/pingPong", "{\"span\":90,\"maxSpeed\":30,\"acceleration\":60}") ==
+    CHECK(r.call("/motors/1/pingPong", "{\"span\":90}") ==
           tesser::Status::Ok);
     r.tick(3);
     CHECK(r.output.running());
@@ -162,7 +200,7 @@ TEST(motor_tree_ping_pongs_across_span_and_stop_cancels_cleanly) {
 
 TEST(motor_hold_stops_a_move_and_holds) {
     StepDirMotorRig r;
-    CHECK(r.call("/motors/1/move", "{\"degrees\":360,\"maxSpeed\":30,\"acceleration\":60}") ==
+    CHECK(r.call("/motors/1/move", "{\"degrees\":360}") ==
           tesser::Status::Ok);
     r.tick(3);
     CHECK(r.output.running());
@@ -184,7 +222,7 @@ TEST(motor_hold_stops_a_move_and_holds) {
 
 TEST(motor_lowering_speed_limit_cancels_ping_pong_safely) {
     StepDirMotorRig r;
-    CHECK(r.call("/motors/1/pingPong", "{\"span\":90,\"maxSpeed\":30,\"acceleration\":60}") ==
+    CHECK(r.call("/motors/1/pingPong", "{\"span\":90}") ==
           tesser::Status::Ok);
     r.tick(3);
     CHECK(r.output.running());
