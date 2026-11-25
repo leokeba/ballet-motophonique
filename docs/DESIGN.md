@@ -135,7 +135,7 @@ Persisted nodes are marked *(p)*. Writes to `/motors` need `User`, except `zeroP
 
 ## 7. Interface
 
-TesserUI's interface, served by the device, its first page from `Views` (`views.cpp`): one card per motor — its speed as a full-width slider (dead while its driver is absent), the speed now, the position and the state in tiles below it, and its Stop; then Stop all. The rest is TesserUI's tree view.
+TesserUI's interface, served by the device, its first page from `Views` (`views.cpp`), the menu's "Overview": one card per motor — its speed as a full-width slider (dead while its driver is absent), the speed now, the position and the state in tiles below it, and its Stop; then Stop all. The rest is TesserUI's tree view.
 
 A motor's page (`/motors/n`) keeps the motor: `Speed`, then `State`, the speed now, the position and `Position valid`, `Ready`, the one `Move speed`, `Acceleration` and `Limit` every move obeys, then `Turn by` degrees → **Move** and `Amplitude` → **Ping-pong**, both greyed unless `ready` (2026-11-25, at Leo's ask: the page used to repeat a speed and an acceleration into each action, under sliders that wrapped). The step and direction generator's internals are no longer on it: they are the drive's, under `/drivers/n/step`. The state belongs beside the page's title, as a badge, which TesserUI has no hint for yet (§9).
 

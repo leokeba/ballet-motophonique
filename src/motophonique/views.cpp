@@ -24,7 +24,7 @@ const Paths kPaths[Motors::kMax] = {MOTOPHONIQUE_PATHS(1), MOTOPHONIQUE_PATHS(2)
 }  // namespace
 
 void addViews(tesserui::Views& views, const Motors& motors) {
-    auto& page = views.page("overview", "Motors").icon("motor");
+    auto& page = views.page("overview", "Overview").icon("motor");
     for (int i = 0; i < motors.count && i < Motors::kMax; i++) {
         // One card per motor: the speed full width across it (its range spans
         // 0, so a drag snaps back to a stop), the speed now, the position and
