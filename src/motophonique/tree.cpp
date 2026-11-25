@@ -30,7 +30,7 @@ void describe(Object& o, MoveRequest& request) {
 
 void describe(Object& o, PingPongRequest& request) {
     o.value("span", request.span)
-        .label("Out and back")
+        .label("Amplitude")
         .range(0.1, 3600)
         .step(15)
         .unit("°")
@@ -128,8 +128,8 @@ void describe(Object& o, Motor& m) {
      })
         .label("Stop")
         .writeAccess(Access::User)
-        .ui("enabledWhen", "ready=false")
-        .doc("To 0: ends a move or ping-pong, ramps down and holds, the driver left on at its hold current");
+        .doc("To 0: ends a move or ping-pong, ramps down and holds, the driver left on at its hold current. Always "
+             "available: at rest it changes nothing");
     o.action("zeroPosition", [&m, &o] {
          if (!m.zeroPosition()) {
              return tesser::Check::fail(

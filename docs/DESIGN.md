@@ -117,8 +117,8 @@ Persisted nodes are marked *(p)*. Writes to `/motors` need `User`, except `zeroP
     acceleration (p)    0–6000 rpm/s (60): the driver's ramp, and every move's
     limit (p)           0–1000 rpm (120): the fastest either way, whatever is asked
     move                action "Move": Turn by degrees; enabled while ready, at moveSpeed and acceleration
-    pingPong            action "Ping-pong": out and back span degrees, positive first; enabled while ready
-    hold                action "Stop": to 0 — ends a move or ping-pong, ramps down and holds; enabled while not ready
+    pingPong            action "Ping-pong": Amplitude degrees out and back, positive first; enabled while ready
+    hold                action "Stop": to 0 — ends a move or ping-pong, ramps down and holds; always available
     zeroPosition        Admin action: assign the held shaft's current position to 0°; enabled while holding
     mechanics/ (p)      Admin, collapsed: ratio (0.001–1000, 1), stepsPerTurn (1–1000, 200)
     start/ (p)          Admin, collapsed: settle (0–10000 ms, 300), coast (0–60000 ms, 10000)
@@ -137,7 +137,7 @@ Persisted nodes are marked *(p)*. Writes to `/motors` need `User`, except `zeroP
 
 TesserUI's interface, served by the device, its first page from `Views` (`views.cpp`): one card per motor — its speed as a full-width slider (dead while its driver is absent), the speed now, the position and the state in tiles below it, and its Stop; then Stop all. The rest is TesserUI's tree view.
 
-A motor's page (`/motors/n`) keeps the motor: `Speed`, then `State`, the speed now, the position and `Position valid`, `Ready`, the one `Move speed`, `Acceleration` and `Limit` every move obeys, then `Turn by` degrees → **Move** and `Out and back` span → **Ping-pong**, both greyed unless `ready` (2026-11-25, at Leo's ask: the page used to repeat a speed and an acceleration into each action, under sliders that wrapped). The step and direction generator's internals are no longer on it: they are the drive's, under `/drivers/n/step`. The state belongs beside the page's title, as a badge, which TesserUI has no hint for yet (§9).
+A motor's page (`/motors/n`) keeps the motor: `Speed`, then `State`, the speed now, the position and `Position valid`, `Ready`, the one `Move speed`, `Acceleration` and `Limit` every move obeys, then `Turn by` degrees → **Move** and `Amplitude` → **Ping-pong**, both greyed unless `ready` (2026-11-25, at Leo's ask: the page used to repeat a speed and an acceleration into each action, under sliders that wrapped). The step and direction generator's internals are no longer on it: they are the drive's, under `/drivers/n/step`. The state belongs beside the page's title, as a badge, which TesserUI has no hint for yet (§9).
 
 ## 8. Persistence, first flash and updates
 
@@ -161,6 +161,7 @@ A gap goes to the lowest layer, asked of its agent; no workarounds here.
 | A tree's claim visible to the UI: a watched `claimed` boolean, its claim-checked controls hinted disabled while it's true | TesserMotion §4.3, §9 | a page seeing a claimed driver's or axis's controls grey out instead of failing on write (§6) | done, TesserMotion 42de010 (pinned; asked 2026-11-25 in the motor/driver UI review) |
 | An action's params as a form of their own: titled by the action, its fields on one line, the button at the end, rather than a bare grid with the button under the last field; a narrow card's ranged field keeping its entry beside its slider instead of wrapping | TesserUI §5, §8.3 | the Move and Ping-pong forms reading as the two actions they are (§7) | asked 2026-11-25 (Leo dispatched the motor page's UI review to tesserui-*; its fieldset with the action as its legend is in tesserui-*'s working tree, unpinned) |
 | A live value beside a page's or a card's title: `ui.summary` on an object, as it already is on a link | TesserUI §5, §6.3 | a motor's `state` shown as a badge in its page's header, not as a row of the page (§7) | asked 2026-11-25 |
+| A view page's actions beside its title, as a node page's are, instead of wrapped in a card: `views.page().node("/motors/stop")` | TesserUI §6.3, §8 | Stop all at the top of the overview, not on a card of its own | asked 2026-11-25 |
 | A range's bounds following another node (TesserUI's `ui.bounds`) | TesserUI §5 | a motor's `speed` slider as wide as its `limit` (120 rpm), not the schema's ±1000 (§6) | asked 2026-11-25; in tesserui-*'s working tree (unpinned), and `speed` and `moveSpeed` already carry `.ui("bounds", "limit")` here, inert until `deps.lock` moves |
 
 ## 10. Testing

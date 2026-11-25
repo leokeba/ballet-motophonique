@@ -101,6 +101,7 @@ int main(int argc, char** argv) {
     // A check page, not the device's own: the motors side by side, as a show's
     // view of them would be (TesserUI's #/v/motors), for screenshots.
     views.page("motors", "Motors, side by side").icon("motor").node("/motors/1").node("/motors/2");
+    views.page("drivers", "Drivers, side by side").icon("motor").node("/drivers/1").node("/drivers/2");
     motion.begin();
 
     fprintf(stderr, "app demo node: %d step/dir motors on TMC5160s%s\n", kMotors, clients ? ", --clients" : "");
