@@ -1,11 +1,11 @@
-// A host node serving the app's real tree (one step/dir motor on a TMC5160,
-// as in StepDirMotorRig) over stdin/stdout, so the UI can be driven and
-// screenshotted without a board (DESIGN section 10): TesserUI's
-// web/scripts/device.mjs serves it with --exe. device.mjs runs it with
-// --clients: each line is "<client> <envelope>", and client 0 carries the
-// HTTP requests (TesserUI's test/demo_main.cpp does the same). The fake
-// pulse output is pumped each tick, as the platform's chunked refill of the
-// pulse queue would be on a board.
+// A host node serving the app's real tree (two step/dir motors on TMC5160s, as
+// on Leo's board) over stdin/stdout, so the UI can be driven and screenshotted
+// without a board (DESIGN section 10): TesserUI's web/scripts/device.mjs serves
+// it with --exe. device.mjs runs it with --clients: each line is "<client>
+// <envelope>", and client 0 carries the HTTP requests (TesserUI's
+// test/demo_main.cpp does the same). The fake pulse outputs are pumped each
+// tick, as the platform's chunked refill of the pulse queue would be on a
+// board.
 #include <errno.h>
 #include <poll.h>
 #include <stdio.h>
@@ -25,6 +25,12 @@
 #include "tesserui/views.h"
 
 namespace {
+
+constexpr int kMotors = 2;
+// As board.h wires them: one SPI bus, a chip select and a STEP/DIR pair each.
+constexpr int kChipSelect[kMotors] = {5, 16};
+constexpr int kSteps[kMotors] = {21, 4};
+constexpr int kDirs[kMotors] = {17, 15};
 
 struct Client {
     Client(tesser::Api& api, long id)
@@ -53,35 +59,51 @@ int main(int argc, char** argv) {
 
     static fake::Gpio gpio;
     static fake::Spi bus;
-    static fake::Tmc5160 chip;
-    static tessermotion::Tmc5160 driver{bus, tessermotion::Tmc5160Config{5, -1}, &gpio};
-    static fake::PulseOutput output;
+    static fake::Tmc5160 chip[kMotors];
+    static tessermotion::Tmc5160 driver[kMotors] = {
+        tessermotion::Tmc5160{bus, tessermotion::Tmc5160Config{kChipSelect[0], -1}, &gpio},
+        tessermotion::Tmc5160{bus, tessermotion::Tmc5160Config{kChipSelect[1], -1}, &gpio},
+    };
+    static fake::PulseOutput output[kMotors];
     static tessermotion::StepDirGroup group{22, &gpio};
-    static tessermotion::StepDirMotor stepper{output, driver, group, tessermotion::StepDirConfig{12, 13}, &gpio};
-    static motophonique::Motor motor{stepper, &driver, "motor", &stepper};
-    static motophonique::Motors motors{&motor, 1};
+    static tessermotion::StepDirMotor stepper[kMotors] = {
+        tessermotion::StepDirMotor{output[0], driver[0], group,
+                                   tessermotion::StepDirConfig{kSteps[0], kDirs[0]}, &gpio},
+        tessermotion::StepDirMotor{output[1], driver[1], group,
+                                   tessermotion::StepDirConfig{kSteps[1], kDirs[1]}, &gpio},
+    };
+    static motophonique::Motor motor[kMotors] = {
+        motophonique::Motor{stepper[0], &driver[0], "motor 1", &stepper[0]},
+        motophonique::Motor{stepper[1], &driver[1], "motor 2", &stepper[1]},
+    };
+    static motophonique::Motors motors{motor, kMotors};
     static tessermotion::Motion motion;
     static tesser::Api api;
 
-    chip.stepDir = true;
-    chip.attach(bus, 5);
-    driver.settings.microsteps = 256;
-    if (!group.add(stepper)) return 1;
     motion.add(group);
-    motion.add(driver);
-    motion.add(motor);
-    motion.add(stepper);
+    for (int i = 0; i < kMotors; i++) {
+        chip[i].stepDir = true;
+        chip[i].attach(bus, kChipSelect[i]);
+        driver[i].settings.microsteps = 256;
+        if (!group.add(stepper[i])) return 1;
+        motion.add(driver[i]);
+        motion.add(motor[i]);
+        motion.add(stepper[i]);
+        motor[i].settings.coastMs = 0;
+        motor[i].settings.settleMs = 0;
+    }
     // driver and stepper are statics: no capture needed.
-    motophonique::mountTree(api, motors, motion,
-                            [](tesser::Object& o, int) { tessermotion::describe(o, driver); },
-                            [](tesser::Object& o, int) { tessermotion::describe(o, stepper); });
+    motophonique::mountTree(
+        api, motors, motion, [](tesser::Object& o, int i) { tessermotion::describe(o, driver[i]); },
+        [](tesser::Object& o, int i) { tessermotion::describe(o, stepper[i]); });
     static tesserui::Views views(api);
     motophonique::addViews(views, motors);
-    motor.settings.coastMs = 0;
-    motor.settings.settleMs = 0;
+    // A check page, not the device's own: the motors side by side, as a show's
+    // view of them would be (TesserUI's #/v/motors), for screenshots.
+    views.page("motors", "Motors, side by side").icon("motor").node("/motors/1").node("/motors/2");
     motion.begin();
 
-    fprintf(stderr, "app demo node: one step/dir motor on a TMC5160%s\n", clients ? ", --clients" : "");
+    fprintf(stderr, "app demo node: %d step/dir motors on TMC5160s%s\n", kMotors, clients ? ", --clients" : "");
 
     std::map<long, std::unique_ptr<Client>> byId;
     std::string pending;
@@ -134,7 +156,7 @@ int main(int argc, char** argv) {
         nowMs += 20;
         fake::now = static_cast<uint64_t>(nowMs) * 1000;
         motion.step(fake::now);
-        output.pump(8192);  // the platform's chunked refill of the pulse queue
+        for (auto& o : output) o.pump(8192);  // the platform's chunked refill of the pulse queue
         api.poll(nowMs);
     }
     byId.clear();
