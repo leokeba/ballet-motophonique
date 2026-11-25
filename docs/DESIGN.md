@@ -131,7 +131,7 @@ Persisted nodes are marked *(p)*. Writes to `/motors` need `User`, except `zeroP
 
 ## 7. Interface
 
-TesserUI's interface, served by the device, its first page from `Views` (`views.cpp`): Motors (each motor's speed as a slider, the speed and position now, its state; Stop all). The rest is TesserUI's tree view.
+TesserUI's interface, served by the device, its first page from `Views` (`views.cpp`): one card per motor — its speed as a full-width slider (dead while its driver is absent), the speed now, the position and the state in tiles below it, and its Stop; then Stop all. The rest is TesserUI's tree view.
 
 ## 8. Persistence, first flash and updates
 
