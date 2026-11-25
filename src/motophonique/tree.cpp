@@ -49,6 +49,9 @@ void describe(Object& o, Motor& m) {
         .range(-Motor::kMaxRpm, Motor::kMaxRpm)
         .step(0.1)
         .unit("rpm")
+        // The slider spans ±limit, not ±kMaxRpm (TesserUI's ui.bounds:
+        // nothing before the pin that reads it, DESIGN section 9).
+        .ui("bounds", "limit")
         .watch()
         .doc("Turns per minute, negative the other way, 0 stops and holds. Not stored: the motor boots "
              "stopped, its driver off. Faster than the limit turns at the limit");
@@ -83,6 +86,7 @@ void describe(Object& o, Motor& m) {
         .range(0.1, Motor::kMaxRpm)
         .step(0.1)
         .unit("rpm")
+        .ui("bounds", "limit")
         .persist()
         .doc("How fast Move and Ping-pong turn, still within limit");
     setting(o, "acceleration", m, s.acceleration)
