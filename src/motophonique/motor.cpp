@@ -368,6 +368,13 @@ bool Motor::positionValid() {
     return stepper_ && stepper_->commandedPositionValid();
 }
 
+bool Motor::ready() {
+    Guard g(lock());
+    bool idle = program_ == Program::None || (program_ == Program::Target && !segmentStarted_);
+    return stepper_ && idle && speed_ == 0 && (state_ == State::Stopped || state_ == State::Holding) &&
+           stepper_->commandedPositionValid();
+}
+
 float Motor::speed() {
     Guard g(lock());
     return speed_;

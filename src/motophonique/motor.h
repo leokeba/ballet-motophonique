@@ -44,6 +44,9 @@ public:
     struct Settings {
         float acceleration = 60;  // rpm/s, up and down; 0 jumps
         float limit = 120;        // rpm: faster speeds are turned at this
+        // How fast the Move action, a target and ping-pong run, rpm, still
+        // within limit.
+        float moveSpeed = 30;
         // Turns of what the motor turns per motor turn (a pulley's or a
         // gearbox's ratio); 1 for the shaft itself.
         float ratio = 1;
@@ -56,8 +59,6 @@ public:
         // reset of a step and direction drive, which can't tell a coasting
         // rotor from a still one (Leo, 2026-11-15): the wait before enabling.
         uint32_t coastMs = 10000;
-        // rpm: how fast a target and ping-pong move, within limit.
-        float moveSpeed = 30;
         // Degrees: ping-pong's distance from where it starts out to its far
         // end, in the positive direction.
         float pingPongSpan = 90;
@@ -108,6 +109,9 @@ public:
     void onProgramWritten(std::function<void()> callback);
     float position();
     bool positionValid();
+    // Nothing turning or moving (a target already reached counts as idle),
+    // held or stopped, and the position known: what the Move action needs.
+    bool ready();
     float speed();
     State state();
     float rpm();  // the speed now, as the driver ramps it

@@ -418,13 +418,13 @@ TEST(target_move_speed_applies_to_the_running_move) {
 TEST(the_stepper_tree_cant_move_a_claimed_motor) {
     ChoreoRig r;
     r.tick(2);
-    // TesserMotion's own actions under /motors/1, claimed by the motor: a
-    // master can't move it or rewrite its position around the motor.
-    CHECK(r.set("/motors/1/moveTo", R"({"position256":51200,"maxSpeed":1000,"acceleration":1000,"deceleration":1000})") !=
+    // TesserMotion's own actions, under /drivers/1/step, claimed by the motor:
+    // a master can't move it or rewrite its position around the motor.
+    CHECK(r.set("/drivers/1/step/moveTo", R"({"position256":51200,"maxSpeed":1000,"acceleration":1000,"deceleration":1000})") !=
           tesser::Status::Ok);
-    CHECK(r.set("/motors/1/setCommandedPosition", R"({"position256":5000})", tesser::Access::Admin) !=
+    CHECK(r.set("/drivers/1/step/setCommandedPosition", R"({"position256":5000})", tesser::Access::Admin) !=
           tesser::Status::Ok);
-    CHECK(r.set("/motors/1/setMoveRates", R"({"maxSpeed":100000})", tesser::Access::Admin) != tesser::Status::Ok);
+    CHECK(r.set("/drivers/1/step/setMoveRates", R"({"maxSpeed":100000})", tesser::Access::Admin) != tesser::Status::Ok);
     r.tick(3);
     CHECK(!r.output.running());
     CHECK(near(r.motor.position(), 0, 0.001));
