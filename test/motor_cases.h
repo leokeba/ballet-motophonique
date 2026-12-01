@@ -138,28 +138,6 @@ TEST(motor_relative_moves_obey_the_saved_speed_limit) {
     CHECK(shortestPeriod >= 1172u);  // 10 rpm at 256 microsteps, not the requested 30
 }
 
-TEST(motor_tree_ping_pongs_across_span_and_stop_cancels_cleanly) {
-    StepDirMotorRig r;
-    CHECK(r.call("/motors/1/pingPong", "{\"span\":90,\"maxSpeed\":30,\"acceleration\":60}") ==
-          tesser::Status::Ok);
-    r.tick(3);
-    CHECK(r.output.running());
-    CHECK_EQ(r.output.pump(20000), 12800u);
-    r.tick(3);
-    CHECK(near(r.motor.position(), 90, 0.001));
-    CHECK(r.motor.state() == State::PingPong);
-    CHECK(r.output.running());
-    CHECK(r.output.pump(10) > 0);
-
-    CHECK(r.call("/motors/stop", "null") == tesser::Status::Ok);
-    CHECK_EQ(r.output.pump(20000) > 0, true);
-    r.tick(2);
-    CHECK(r.motor.state() == State::Holding);
-    CHECK(r.motor.positionValid());
-    CHECK(r.motor.position() < 90);
-    CHECK(r.motor.position() > 0);
-}
-
 TEST(motor_hold_stops_a_move_and_holds) {
     StepDirMotorRig r;
     CHECK(r.call("/motors/1/move", "{\"degrees\":360,\"maxSpeed\":30,\"acceleration\":60}") ==
@@ -182,23 +160,6 @@ TEST(motor_hold_stops_a_move_and_holds) {
     CHECK(r.driver.enabled());  // held at the hold current, not free
 }
 
-TEST(motor_lowering_speed_limit_cancels_ping_pong_safely) {
-    StepDirMotorRig r;
-    CHECK(r.call("/motors/1/pingPong", "{\"span\":90,\"maxSpeed\":30,\"acceleration\":60}") ==
-          tesser::Status::Ok);
-    r.tick(3);
-    CHECK(r.output.running());
-    CHECK(r.output.pump(10) > 0);
-    r.motor.settings.limit = 10;
-    r.tick();
-    CHECK(r.output.pump(20000) > 0);
-    r.tick(2);
-    CHECK(r.motor.state() == State::Holding);
-    CHECK(r.motor.positionValid());
-    CHECK(r.motor.position() > 0);
-    CHECK(r.motor.position() < 90);
-}
-
 TEST(motor_rezero_requires_admin_and_a_held_motor) {
     StepDirMotorRig r;
     CHECK(r.call("/motors/1/zeroPosition", "null") != tesser::Status::Ok);
@@ -207,7 +168,6 @@ TEST(motor_rezero_requires_admin_and_a_held_motor) {
     r.motor.setSpeed(5);
     r.tick(5);
     CHECK(r.motor.state() == State::Running);
-    CHECK(!r.motor.positionValid());
     CHECK(r.call("/motors/1/zeroPosition", "null", tesser::Access::Admin) != tesser::Status::Ok);
 
     r.motor.setSpeed(0);
@@ -216,7 +176,8 @@ TEST(motor_rezero_requires_admin_and_a_held_motor) {
         r.tick();
     }
     CHECK(r.motor.state() == State::Holding);
-    CHECK(!r.motor.positionValid());
+    CHECK(r.motor.positionValid());  // the speed's pulses counted (TesserMotion 4dde0a6)
+    CHECK(r.motor.position() > 0);
     CHECK(r.call("/motors/1/zeroPosition", "null", tesser::Access::Admin) == tesser::Status::Ok);
     CHECK(r.motor.positionValid());
     CHECK(near(r.motor.position(), 0, 0.001));

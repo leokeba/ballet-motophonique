@@ -1,0 +1,382 @@
+// The state a master's CC mappings write (docs/DESIGN.md section 5.4): an
+// absolute target chased through new values, braking when a move would pass
+// it; ping-pong as a gate with a live span; the travel window; a speed
+// handing over to a target; a lost master's target and ping-pong holding;
+// the access and persistence of the new nodes. On the fake TMC5160 and
+// pulse output, with TesserMotion's velocity counting (4dde0a6).
+#pragma once
+
+#include <string>
+
+#include "rig.h"
+
+namespace {
+
+using ChoreoState = motophonique::Motor::State;
+
+struct ChoreoRig {
+    fake::Gpio gpio;
+    fake::Spi bus;
+    fake::Tmc5160 chip;
+    tessermotion::Tmc5160 driver{bus, tessermotion::Tmc5160Config{5, -1}, &gpio};
+    fake::PulseOutput output;
+    tessermotion::StepDirGroup group{22, &gpio};
+    tessermotion::StepDirMotor stepper{output, driver, group, tessermotion::StepDirConfig{12, 13}, &gpio};
+    motophonique::Motor motor{stepper, &driver, "motor", &stepper};
+    motophonique::Motors motors{&motor, 1};
+    tessermotion::Motion motion;
+    tesser::Api api;
+    uint64_t now = 1000000;
+
+    ChoreoRig() {
+        chip.stepDir = true;
+        chip.attach(bus, 5);
+        driver.settings.microsteps = 256;
+        CHECK(group.add(stepper));
+        motion.add(group);
+        motion.add(driver);
+        motion.add(motor);
+        motion.add(stepper);
+        motophonique::mountTree(api, motors, motion,
+                                [this](tesser::Object& o, int) { tessermotion::describe(o, driver); },
+                                [this](tesser::Object& o, int) { tessermotion::describe(o, stepper); });
+        motor.settings.coastMs = 0;
+        motor.settings.settleMs = 0;
+        fake::now = now;
+        motion.begin();
+    }
+
+    void tick(int count = 1) {
+        for (int i = 0; i < count; ++i) {
+            now += 20000;
+            fake::now = now;
+            motion.step(now);
+        }
+    }
+    // Plays every pulse asked and ticks, until the motor rests (a target
+    // reached, a hold) or `ticks` run out.
+    void settle(int ticks = 40) {
+        for (int i = 0; i < ticks; ++i) {
+            output.pump(1000000);
+            tick();
+            if (motor.state() == ChoreoState::Holding && !output.running()) return;
+        }
+    }
+    // Waits for the next leg of a ping-pong (it starts a tick or two after
+    // the last, once the output has stopped), then plays it to its end.
+    void finishLeg() {
+        for (int i = 0; i < 10 && !output.running(); ++i) tick();
+        output.pump(1000000);
+        tick();
+    }
+
+    tesser::Status set(const char* path, const char* body, tesser::Access access = tesser::Access::User,
+                       const tesser::PeerAddress* device = nullptr) {
+        JsonDocument doc;
+        deserializeJson(doc, body);
+        tesser::Request request;
+        request.op = tesser::Op::Set;
+        request.path = path;
+        request.body = doc.as<JsonVariantConst>();
+        request.client.authenticated = true;
+        request.client.access = access;
+        if (device) {
+            for (uint8_t i = 0; i < device->length && i < sizeof(request.client.device); i++) {
+                request.client.device[i] = device->bytes[i];
+            }
+            request.client.deviceLength = device->length;
+        }
+        tesser::StringReply reply;
+        api.handle(request, reply);
+        return reply.status;
+    }
+    std::string get(const char* path) {
+        tesser::Request request;
+        request.op = tesser::Op::Get;
+        request.path = path;
+        tesser::StringReply reply;
+        api.handle(request, reply);
+        return reply.body;
+    }
+};
+
+tesser::PeerAddress masterDevice() {
+    const uint8_t b[6] = {0x48, 0x9d, 0x31, 0xc5, 0xce, 0x01};
+    return tesser::PeerAddress::fromBytes(b, sizeof(b));
+}
+
+}  // namespace
+
+TEST(target_moves_to_absolute_positions) {
+    ChoreoRig r;
+    CHECK(r.set("/motors/1/target", "90") == tesser::Status::Ok);
+    r.tick(3);
+    CHECK(r.motor.state() == ChoreoState::Moving);
+    CHECK(r.output.running());
+    r.settle();
+    CHECK(r.motor.state() == ChoreoState::Holding);
+    CHECK(near(r.motor.position(), 90, 0.01));
+    CHECK_EQ(r.get("/motors/1/target"), "90");
+
+    CHECK(r.set("/motors/1/target", "-45") == tesser::Status::Ok);
+    r.tick();
+    CHECK(r.motor.state() == ChoreoState::Moving);
+    r.settle();
+    CHECK(near(r.motor.position(), -45, 0.01));
+    CHECK(r.motor.positionValid());
+    CHECK(r.driver.enabled());  // held there
+}
+
+TEST(target_at_boot_holds_where_it_is) {
+    ChoreoRig r;
+    // The value it already reads: written, it still takes the motor.
+    CHECK(r.set("/motors/1/target", "0") == tesser::Status::Ok);
+    r.tick(3);
+    CHECK(r.motor.state() == ChoreoState::Holding);
+    CHECK(r.driver.enabled());
+    CHECK(!r.output.running());
+}
+
+TEST(target_further_on_is_chased_after_the_move) {
+    ChoreoRig r;
+    CHECK(r.set("/motors/1/target", "90") == tesser::Status::Ok);
+    r.tick(3);
+    CHECK(r.output.pump(3000) > 0);
+    // A sweep: newer targets the same way, while the first move plays.
+    CHECK(r.set("/motors/1/target", "120") == tesser::Status::Ok);
+    CHECK(r.set("/motors/1/target", "180") == tesser::Status::Ok);
+    r.tick();
+    CHECK(r.motor.state() == ChoreoState::Moving);
+    CHECK_EQ(r.stepper.moveState() == tessermotion::StepDirMotor::MoveState::Running, true);  // not braked
+    r.settle();
+    CHECK(near(r.motor.position(), 180, 0.01));
+}
+
+TEST(target_behind_the_move_brakes_and_comes_back) {
+    ChoreoRig r;
+    CHECK(r.set("/motors/1/target", "360") == tesser::Status::Ok);
+    r.tick(3);
+    CHECK(r.output.pump(5000) > 0);  // about 35° out
+    CHECK(r.set("/motors/1/target", "10") == tesser::Status::Ok);
+    r.tick();
+    // Braking: the move toward 360 would pass 10.
+    CHECK(r.stepper.moveState() == tessermotion::StepDirMotor::MoveState::Stopping);
+    r.settle();
+    CHECK(r.motor.state() == ChoreoState::Holding);
+    CHECK(near(r.motor.position(), 10, 0.01));
+    CHECK(r.motor.positionValid());
+}
+
+TEST(target_is_clamped_into_the_travel_window) {
+    ChoreoRig r;
+    r.motor.settings.travelMin = -30;
+    r.motor.settings.travelMax = 45;
+    CHECK(r.set("/motors/1/target", "90") == tesser::Status::Ok);  // not refused: no toast on the master
+    r.tick(3);
+    r.settle();
+    CHECK(near(r.motor.position(), 45, 0.01));
+    CHECK_EQ(r.get("/motors/1/target"), "90");  // what was asked
+    CHECK(r.set("/motors/1/target", "-1000") == tesser::Status::Ok);
+    r.tick();
+    r.settle();
+    CHECK(near(r.motor.position(), -30, 0.01));
+}
+
+TEST(target_after_a_speed_ramps_down_then_moves) {
+    ChoreoRig r;
+    CHECK(r.set("/motors/1/speed", "30") == tesser::Status::Ok);
+    r.tick(3);
+    CHECK(r.motor.state() == ChoreoState::Running);
+    size_t pulses = 0;
+    for (int i = 0; i < 10; i++) {
+        pulses += r.output.pump(400);
+        r.tick();
+    }
+    CHECK(pulses > 0);
+    CHECK(r.set("/motors/1/target", "0") == tesser::Status::Ok);
+    CHECK_EQ(r.get("/motors/1/speed"), "0");  // the target took over
+    r.tick();
+    CHECK(r.motor.state() == ChoreoState::Stopping);
+    r.settle(80);
+    CHECK(r.motor.state() == ChoreoState::Holding);
+    CHECK(r.motor.positionValid());  // counted through the speed (TesserMotion 4dde0a6)
+    CHECK(near(r.motor.position(), 0, 0.01));
+}
+
+TEST(target_waits_for_a_position_lost_to_a_halt) {
+    ChoreoRig r;
+    CHECK(r.set("/motors/1/target", "360") == tesser::Status::Ok);
+    r.tick(3);
+    CHECK(r.output.pump(2000) > 0);
+    r.motion.stopAll();  // mid-move: pulses lost
+    r.tick();
+    CHECK(r.motor.state() == ChoreoState::Halted);
+    CHECK(!r.motor.positionValid());
+    // A target written now waits, held, for a re-zero, never refused.
+    CHECK(r.set("/motors/1/target", "90") == tesser::Status::Ok);
+    r.tick(3);
+    CHECK(r.motor.state() == ChoreoState::Holding);
+    CHECK(!r.output.running());
+    // The re-zero ends the target: the motor doesn't jump to one counted
+    // from the old zero.
+    CHECK(r.set("/motors/1/zeroPosition", "null", tesser::Access::Admin) == tesser::Status::Ok);
+    r.tick(3);
+    CHECK(!r.output.running());
+    CHECK_EQ(r.get("/motors/1/target"), "0");
+    CHECK(r.set("/motors/1/target", "30") == tesser::Status::Ok);
+    r.tick();
+    r.settle();
+    CHECK(near(r.motor.position(), 30, 0.01));
+}
+
+TEST(ping_pong_runs_from_its_gate_and_stops_on_it) {
+    ChoreoRig r;
+    r.motor.settings.pingPongSpan = 90;
+    CHECK(r.set("/motors/1/pingPong/on", "true") == tesser::Status::Ok);
+    r.tick(3);
+    CHECK(r.motor.state() == ChoreoState::PingPong);
+    CHECK_EQ(r.get("/motors/1/pingPong/on"), "true");
+    r.finishLeg();
+    CHECK(near(r.motor.position(), 90, 0.01));  // out
+    r.finishLeg();
+    CHECK(near(r.motor.position(), 0, 0.01));  // back
+    r.finishLeg();
+    CHECK(near(r.motor.position(), 90, 0.01));
+    r.tick(2);
+    CHECK(r.output.pump(2000) > 0);  // on the way back
+    CHECK(r.set("/motors/1/pingPong/on", "false") == tesser::Status::Ok);
+    CHECK_EQ(r.get("/motors/1/pingPong/on"), "false");
+    r.settle();
+    CHECK(r.motor.state() == ChoreoState::Holding);
+    CHECK(r.motor.position() < 90);
+    CHECK(r.motor.position() > 0);
+    CHECK(r.motor.positionValid());
+}
+
+TEST(ping_pong_span_applies_on_the_way_out) {
+    ChoreoRig r;
+    r.motor.settings.pingPongSpan = 90;
+    CHECK(r.set("/motors/1/pingPong/on", "true") == tesser::Status::Ok);
+    r.tick(3);
+    CHECK(r.output.pump(5000) > 0);  // about 35° out of 90
+    // Shorter than where it is: it brakes, and turns back.
+    CHECK(r.set("/motors/1/pingPong/span", "20") == tesser::Status::Ok);
+    r.tick();
+    CHECK(r.stepper.moveState() == tessermotion::StepDirMotor::MoveState::Stopping);
+    r.finishLeg();  // braked
+    r.finishLeg();  // back to where it started
+    CHECK(near(r.motor.position(), 0, 0.01));
+    r.finishLeg();
+    CHECK(near(r.motor.position(), 20, 0.01));  // the new span
+    // Longer, on the way back: the next leg out goes further.
+    r.tick(2);
+    CHECK(r.output.pump(1000) > 0);
+    CHECK(r.set("/motors/1/pingPong/span", "60") == tesser::Status::Ok);
+    r.finishLeg();
+    CHECK(near(r.motor.position(), 0, 0.01));
+    r.finishLeg();
+    CHECK(near(r.motor.position(), 60, 0.01));
+    CHECK(r.motor.state() == ChoreoState::PingPong);
+}
+
+TEST(ping_pong_ends_are_clamped_into_the_travel_window) {
+    ChoreoRig r;
+    r.motor.settings.travelMax = 30;
+    r.motor.settings.pingPongSpan = 90;
+    CHECK(r.set("/motors/1/pingPong/on", "true") == tesser::Status::Ok);
+    r.tick(3);
+    r.finishLeg();
+    CHECK(near(r.motor.position(), 30, 0.01));
+    r.finishLeg();
+    CHECK(near(r.motor.position(), 0, 0.01));
+}
+
+TEST(ping_pong_goes_on_slower_under_a_lowered_limit) {
+    ChoreoRig r;
+    r.motor.settings.moveSpeed = 30;
+    CHECK(r.set("/motors/1/pingPong/on", "true") == tesser::Status::Ok);
+    r.tick(3);
+    CHECK(r.output.pump(10) > 0);
+    r.motor.settings.limit = 10;
+    r.tick();
+    CHECK(r.stepper.moveState() == tessermotion::StepDirMotor::MoveState::Stopping);
+    r.finishLeg();  // braked
+    r.output.periods.clear();
+    r.finishLeg();  // out again, at the limit
+    CHECK(r.motor.state() == ChoreoState::PingPong);
+    CHECK(!r.output.periods.empty());
+    uint32_t shortest = UINT32_MAX;
+    for (uint32_t period : r.output.periods) shortest = period < shortest ? period : shortest;
+    CHECK(shortest >= 1172u);  // 10 rpm at 256 microsteps
+}
+
+TEST(speed_and_hold_end_a_target_or_ping_pong) {
+    ChoreoRig r;
+    CHECK(r.set("/motors/1/pingPong/on", "true") == tesser::Status::Ok);
+    r.tick(3);
+    CHECK(r.output.pump(2000) > 0);
+    CHECK(r.set("/motors/1/hold", "null") == tesser::Status::Ok);
+    CHECK_EQ(r.get("/motors/1/pingPong/on"), "false");
+    r.settle();
+    CHECK(r.motor.state() == ChoreoState::Holding);
+
+    CHECK(r.set("/motors/1/target", "180") == tesser::Status::Ok);
+    r.tick();
+    CHECK(r.output.pump(2000) > 0);
+    CHECK(r.set("/motors/1/speed", "0") == tesser::Status::Ok);
+    r.settle();
+    CHECK(r.motor.state() == ChoreoState::Holding);
+    CHECK(r.motor.position() < 180);
+    r.tick(5);
+    CHECK(!r.output.running());  // the target doesn't come back
+}
+
+TEST(a_lost_master_holds_its_target_and_ping_pong) {
+    ChoreoRig r;
+    tesser::PeerAddress master = masterDevice();
+    CHECK(r.set("/motors/1/target", "360", tesser::Access::User, &master) == tesser::Status::Ok);
+    r.tick(3);
+    CHECK(r.output.pump(2000) > 0);
+    r.api.writerLost(master, tesser::PeerLoss::Silent);
+    r.settle();
+    CHECK(r.motor.state() == ChoreoState::Holding);
+    CHECK(r.motor.position() < 360);
+
+    CHECK(r.set("/motors/1/pingPong/on", "true", tesser::Access::User, &master) == tesser::Status::Ok);
+    r.tick(3);
+    CHECK(r.output.pump(2000) > 0);
+    r.api.writerLost(master, tesser::PeerLoss::Restarted);
+    CHECK_EQ(r.get("/motors/1/pingPong/on"), "false");
+    r.settle();
+    CHECK(r.motor.state() == ChoreoState::Holding);
+
+    // The page's own ping-pong has no writer to lose.
+    CHECK(r.set("/motors/1/pingPong/on", "true") == tesser::Status::Ok);
+    r.tick(3);
+    r.api.writerLost(master, tesser::PeerLoss::Silent);
+    r.tick();
+    CHECK(r.motor.state() == ChoreoState::PingPong);
+}
+
+TEST(choreography_nodes_access_and_persistence) {
+    std::string stored;
+    {
+        ChoreoRig r;
+        CHECK(r.set("/motors/1/target", "10", tesser::Access::User) == tesser::Status::Ok);
+        CHECK(r.set("/motors/1/pingPong", R"({"span":45})", tesser::Access::User) == tesser::Status::Ok);
+        CHECK(r.set("/motors/1/moveSpeed", "20", tesser::Access::User) == tesser::Status::Ok);
+        CHECK(r.set("/motors/1/mechanics/travelMax", "720", tesser::Access::User) == tesser::Status::Unauthorized);
+        CHECK(r.set("/motors/1/mechanics/travelMax", "720", tesser::Access::Admin) == tesser::Status::Ok);
+        CHECK(r.set("/motors/1/target", "1e6") == tesser::Status::InvalidValue);  // beyond the node's range
+        stored = r.api.persistedState();
+        CHECK(stored.find("\"target\"") == std::string::npos);
+        CHECK(stored.find("\"on\"") == std::string::npos);
+    }
+    ChoreoRig r;
+    CHECK(r.api.restore(stored) == tesser::Status::Ok);
+    CHECK_EQ(r.motor.settings.pingPongSpan, 45.0f);
+    CHECK_EQ(r.motor.settings.moveSpeed, 20.0f);
+    CHECK_EQ(r.motor.settings.travelMax, 720.0f);
+    CHECK_EQ(r.motor.targetDegrees(), 0.0f);
+    CHECK(!r.motor.pingPongOn());
+}

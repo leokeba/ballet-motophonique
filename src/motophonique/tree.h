@@ -28,21 +28,15 @@ struct MoveRequest {
     float acceleration = 60;
 };
 
-struct PingPongRequest {
-    float span = 180;
-    float maxSpeed = 30;
-    float acceleration = 60;
-};
-
 void describe(tesser::Object& o, MoveRequest& request);
-void describe(tesser::Object& o, PingPongRequest& request);
 void describe(tesser::Object& o, Motor& motor);
 void describe(tesser::Object& o, Motors& motors);
 
 // The device's sections, in menu order, with their labels, icons and menu
 // groups: /motors, then each motor's driver (/drivers/n) and the control
-// loop's statistics (/motion) under "Hardware"; each speed's writer
-// tracked, so a lost master's motors stop (docs/DESIGN.md section 5.3:
+// loop's statistics (/motion) under "Hardware"; the writers of each speed,
+// target and pingPong/on tracked, so a lost master's motors stop and hold
+// (docs/DESIGN.md section 5.3:
 // call api.writerLost() when a device is lost). Before Device::begin().
 // The drive's chip tree lives under /drivers; an optional drive tree may
 // contribute nodes to each /motors/<index+1> object.

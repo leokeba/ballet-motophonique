@@ -32,7 +32,7 @@ public:
         Running,   // turning, ramping to the speed
         Stopping,  // ramping down to 0, then holding
         Holding,   // speed 0: at standstill, the driver enabled (its hold current)
-        Moving,    // completing a finite relative move
+        Moving,    // a finite move: the move action, or on the way to a target
         PingPong,  // moving between two points until stopped
         Halted,    // the driver was disabled underneath (Motion::stopAll(),
                    // a reset of the chip): waits for a speed to be written
@@ -56,6 +56,16 @@ public:
         // reset of a step and direction drive, which can't tell a coasting
         // rotor from a still one (Leo, 2026-11-15): the wait before enabling.
         uint32_t coastMs = 10000;
+        // rpm: how fast a target and ping-pong move, within limit.
+        float moveSpeed = 30;
+        // Degrees: ping-pong's distance from where it starts out to its far
+        // end, in the positive direction.
+        float pingPongSpan = 90;
+        // Degrees from zero: every target, ping-pong end and move is clamped
+        // into this window (safety; the master's mapping sets a lane's
+        // range).
+        float travelMin = -3600;
+        float travelMax = 3600;
     };
 
     // `owner` names the motor in the drive's claim ("driven by <owner>").
@@ -72,10 +82,26 @@ public:
     // The speed asked, rpm, signed: 0 stops and holds. Writing it leaves a
     // halt.
     void setSpeed(float rpm);
-    // Starts a relative degree move, or ping-pongs across a total span, at
-    // the given output speed and acceleration.
+    // Starts a relative degree move at the given output speed and
+    // acceleration: refused unless idle (the page's Move).
     bool moveDegrees(float degrees, float maxRpm, float accelerationRpmPerSecond);
-    bool pingPong(float spanDegrees, float maxRpm, float accelerationRpmPerSecond);
+    // State a master's CC mappings write (docs/DESIGN.md section 5.4): the
+    // motor converges on it, so merged or repeated writes do no harm. Never
+    // refused; each leaves a speed (ramping down first) and a halt.
+    // An absolute position, degrees from zero: moves there at moveSpeed, and
+    // a new target mid-move is chased (braking first if the move would pass
+    // it). Clamped into the travel window; reads back what was asked.
+    void setTarget(float degrees);
+    float targetDegrees();
+    // Ping-pong between where it starts and pingPongSpan beyond, at
+    // moveSpeed, until off (or a speed, a target, a hold). A span written
+    // while it runs takes effect on the way out.
+    void setPingPong(bool on);
+    bool pingPongOn();
+    // Ends a target or ping-pong the way a lost writer does: braking to a
+    // hold. Anything else (a speed, a move) is left alone.
+    void releaseTarget();
+    void releasePingPong();
     bool zeroPosition();
     void onProgramWritten(std::function<void()> callback);
     float position();
@@ -92,7 +118,9 @@ public:
     // resolution, rejecting non-finite and out-of-range commands.
     bool microstepsForDegrees(float degrees, int32_t& microsteps) const;
     // The speed turned at: the speed asked, within ±limit. Under the lock.
-    float target() const;
+    float turnSpeed() const;
+    // `degrees` within the travel window. Under the lock.
+    float clampTravel(float degrees) const;
 
     // Part
     void begin() override;
@@ -102,9 +130,22 @@ public:
     void stop() override;
 
 private:
-    enum class Program : uint8_t { None, Move, PingPong };
-    bool startProgramSegment();
-    bool startProgram(float degrees, float maxRpm, float accelerationRpmPerSecond, Program program);
+    // What the motor converges on, beside a speed. Move: one segment to a
+    // goal fixed when it starts. Target and PingPong: the goal is
+    // recomputed each tick from what was last written.
+    enum class Program : uint8_t { None, Move, PingPong, Target };
+    // Which way a segment's result went.
+    enum class Step : uint8_t { Wait, Started, Reached, Failed };
+    void endProgram();  // brakes a running segment, then holds
+    void enterProgram(Program program);
+    float positionDegrees() const;  // under the lock
+    float degreesForMicrosteps(int32_t microsteps) const;
+    float programRpm() const;
+    float programAcceleration() const;
+    // Starts the segment toward the current goal from rest.
+    Step startSegment(uint64_t nowUs);
+    // Runs the program from Running/Stopping/Holding/Moving/PingPong.
+    void runProgram(uint64_t nowUs);
 
     tessermotion::MotionDrive& drive_;
     tessermotion::TmcDriver* chip_;
@@ -116,11 +157,26 @@ private:
     bool booted_ = false;   // the first update, which sees what the chip found
     uint64_t coastUntilUs_ = 0;
     Program program_ = Program::None;
-    float programDegrees_ = 0;
-    float programMaxRpm_ = 0;
-    float programAccelerationRpmPerSecond_ = 0;
-    int programDirection_ = 1;
+    // Move: the relative degrees, then (once started) the goal.
+    float moveDegrees_ = 0;
+    float moveMaxRpm_ = 0;
+    float moveAccelerationRpmPerSecond_ = 0;
+    // Target: what was asked, unclamped; 0 at boot (the boot position).
+    float target_ = 0;
+    // PingPong: where it started (set at its first segment) and which end
+    // it heads for.
+    bool pingPongOriginSet_ = false;
+    float pingPongOrigin_ = 0;
+    bool pingPongOutward_ = true;
+    // The segment running: its end, its direction, its speed.
     bool segmentStarted_ = false;
+    bool segmentCancelled_ = false;  // braking to rest, to chase anew
+    float segmentEnd_ = 0;
+    int segmentDirection_ = 0;
+    float segmentRpm_ = 0;
+    // Refused moveRelative() calls at rest, retried until this.
+    uint64_t retryUntilUs_ = 0;
+    bool retrying_ = false;
     std::function<void()> programWritten_;
 };
 
