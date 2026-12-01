@@ -424,7 +424,29 @@ TEST(the_stepper_tree_cant_move_a_claimed_motor) {
           tesser::Status::Ok);
     CHECK(r.set("/motors/1/setCommandedPosition", R"({"position256":5000})", tesser::Access::Admin) !=
           tesser::Status::Ok);
+    CHECK(r.set("/motors/1/setMoveRates", R"({"maxSpeed":100000})", tesser::Access::Admin) != tesser::Status::Ok);
     r.tick(3);
     CHECK(!r.output.running());
     CHECK(near(r.motor.position(), 0, 0.001));
+}
+
+TEST(an_acceleration_lane_reaches_a_turning_speed) {
+    ChoreoRig r;
+    r.motor.settings.acceleration = 1;  // rpm/s: 60 rpm would take a minute
+    CHECK(r.set("/motors/1/speed", "60") == tesser::Status::Ok);
+    for (int i = 0; i < 50; i++) {
+        r.output.pump(50);  // the fake plays pulses without time: few, so the ramp stays short
+        r.tick();
+    }
+    float slow = r.motor.rpm();
+    CHECK(slow > 0);
+    CHECK(slow < 5);
+    // Raised while the train plays: it ramps at the new rate (TesserMotion
+    // 874ac20; a train kept its first acceleration before).
+    CHECK(r.set("/motors/1/acceleration", "6000") == tesser::Status::Ok);
+    for (int i = 0; i < 25; i++) {
+        r.output.pump(20000);
+        r.tick();
+    }
+    CHECK(near(r.motor.rpm(), 60, 1));
 }
