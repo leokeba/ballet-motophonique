@@ -105,6 +105,7 @@ Leo, 2026-12-01: notes are the LEDs', CC drives the motors. A master's CC mappin
 - **Ending them:** a speed other than 0 takes over a target, ping-pong or move from the speed it is moving at, with no stop on the way (TesserMotion e4bdab8; against its direction, it brakes to rest and turns, as any reversal). A speed of 0, `hold`, Stop all, a halt, and a lost master (§5.3) end it braking to a hold. Turning ping-pong on ends a target; writing a target ends a ping-pong and continues from where the motor is going.
 - **Waiting:** a target or ping-pong whose position isn't known waits, holding, for a re-zero. A move TesserMotion refuses from rest is retried each tick for 1 s before the target or ping-pong gives up. TesserMotion's `force` (moving with an unknown position) and `setCommandedPosition` aren't used: the motor claims its drive, so the stepper tree's `moveTo`, `moveRelative`, `setMoveRates`, `zeroCommandedPosition` and `setCommandedPosition` under `/motors/n` are refused and hidden.
 - **The state** shows `moving` toward a target, `pingPong` on a leg, `stopping` from a speed or while braking, and `holding` once there.
+- **Read by name on the master** (photophonique f849488, 128229a, 2026-12-01): its recorder draws each target lane's travel from `moveSpeed`, `limit`, the step generator's `settings/maxSpeed`, `acceleration` and the travel window. Its mappings card shows `position` beside a `target`, and its Stop all calls `/motors/stop`. These names are part of the interface: don't rename them without telling photophonique.
 
 ### 5.5 Timing across controllers *(later)*
 
@@ -193,6 +194,8 @@ A gap goes to the lowest layer, asked of its agent; no workarounds here.
 ## 12. Open questions
 
 For Leo:
+
+- **The speed cap below `limit`** (found 2026-12-01): the step generator's `settings/maxSpeed` (TesserMotion's default 51 200 µsteps/s) is 60 rpm at 256 microsteps with a 200-step motor and ratio 1. Every speed, `moveSpeed` and `limit` above 60 rpm is clamped there, silently, so the factory `limit` of 120 rpm is never reached. Raise `maxSpeed` (if the RMT output keeps up: 102 400 pulses/s for 120 rpm), lower the microsteps (the TMC5160 interpolates to 256 anyway: 16 gives 6 400 pulses/s at 120 rpm), or set `limit` to 60?
 
 - **The TMC5160 modules' SPI:** wired to the ESP32 (SCK, SDI, SDO, CS each), so TesserMotion configures and reads them (currents, microsteps, stealthChop, faults, the chip found turning at a reset), or not (the module's pins and potentiometer, and the EN pin only)? Which module (its sense resistor: 0.075 Ω on most)?
 - **The pins and the count:** motors per devkit; each one's STEP, DIR, EN (and CS); the SPI bus's pins.
