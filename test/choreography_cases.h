@@ -450,3 +450,37 @@ TEST(an_acceleration_lane_reaches_a_turning_speed) {
     }
     CHECK(near(r.motor.rpm(), 60, 1));
 }
+
+TEST(a_speed_takes_over_a_target_without_stopping) {
+    ChoreoRig r;
+    CHECK(r.set("/motors/1/target", "720") == tesser::Status::Ok);
+    r.tick(3);
+    for (int i = 0; i < 10; i++) {
+        r.output.pump(2000);
+        r.tick();
+    }
+    CHECK(r.motor.state() == ChoreoState::Moving);
+    float cruising = r.motor.rpm();
+    CHECK(cruising > 20);
+    // A speed lane takes over from the move's speed: no braking to rest
+    // (TesserMotion e4bdab8).
+    CHECK(r.set("/motors/1/speed", "60") == tesser::Status::Ok);
+    r.tick();
+    CHECK(r.motor.state() == ChoreoState::Running);
+    CHECK(r.stepper.moveState() == tessermotion::StepDirMotor::MoveState::Cancelled);
+    CHECK(r.output.running());  // the same train plays on
+    float lowest = r.motor.rpm();
+    for (int i = 0; i < 25; i++) {
+        r.output.pump(1000);
+        r.tick();
+        if (r.motor.rpm() < lowest) lowest = r.motor.rpm();
+    }
+    CHECK(lowest >= cruising - 1);  // it never slowed down on the way
+    CHECK(near(r.motor.rpm(), 60, 1));
+    // Back to 0: it ramps down and holds, the position counted throughout.
+    CHECK(r.set("/motors/1/speed", "0") == tesser::Status::Ok);
+    r.settle(200);
+    CHECK(r.motor.state() == ChoreoState::Holding);
+    CHECK(r.motor.positionValid());
+    CHECK(r.motor.position() > 0);
+}

@@ -19,7 +19,15 @@ constexpr float kMaxMoveAcceleration = 4000000.0f;
 
 void Motor::setSpeed(float rpm) {
     Guard g(lock());
-    endProgram();
+    if (rpm != 0 && program_ != Program::None) {
+        // The velocity takes over the running move from its speed, with no
+        // stop on the way (TesserMotion e4bdab8): update() sets it.
+        program_ = Program::None;
+        segmentStarted_ = false;
+        retrying_ = false;
+    } else {
+        endProgram();  // 0: the move brakes, then holds
+    }
     speed_ = rpm;
     if (state_ == State::Halted) state_ = State::Stopped;
 }
@@ -488,15 +496,19 @@ void Motor::update(uint64_t nowUs) {
                 runProgram(nowUs);
                 return;
             }
-            if (stepper_) {
-                const auto moveState = stepper_->moveState();
-                if (moveState == MoveState::Running || moveState == MoveState::Stopping) return;
-            }
             if (turn) {
-                // Every tick, so the deadman never runs out while turning.
+                // Every tick, so the deadman never runs out while turning. A
+                // move still playing (a target or ping-pong a speed ended) is
+                // taken over from its speed (TesserMotion e4bdab8).
                 state_ = State::Running;
                 drive_.setVelocity(microstepsPerSecond(to));
                 return;
+            }
+            if (stepper_) {
+                // A move braking to its end (a hold, a lowered limit): held
+                // once it has.
+                const auto moveState = stepper_->moveState();
+                if (moveState == MoveState::Running || moveState == MoveState::Stopping) return;
             }
             if (state_ == State::Holding) return;
             state_ = State::Stopping;
