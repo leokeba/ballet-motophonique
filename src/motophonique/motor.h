@@ -88,14 +88,16 @@ public:
     // State a master's CC mappings write (docs/DESIGN.md section 5.4): the
     // motor converges on it, so merged or repeated writes do no harm. Never
     // refused; each leaves a speed (ramping down first) and a halt.
-    // An absolute position, degrees from zero: moves there at moveSpeed, and
-    // a new target mid-move is chased (braking first if the move would pass
-    // it). Clamped into the travel window; reads back what was asked.
+    // An absolute position, degrees from zero: moves there at moveSpeed; a
+    // new target mid-move retargets the move (TesserMotion's moveTo: on to
+    // it, or braking and coming back). Clamped into the travel window; reads
+    // back what was asked.
     void setTarget(float degrees);
     float targetDegrees();
     // Ping-pong between where it starts and pingPongSpan beyond, at
     // moveSpeed, until off (or a speed, a target, a hold). A span written
-    // while it runs takes effect on the way out.
+    // on the way out retargets the leg; moveSpeed, acceleration and limit
+    // apply to the leg running.
     void setPingPong(bool on);
     bool pingPongOn();
     // Ends a target or ping-pong the way a lost writer does: braking to a
@@ -130,20 +132,21 @@ public:
     void stop() override;
 
 private:
-    // What the motor converges on, beside a speed. Move: one segment to a
-    // goal fixed when it starts. Target and PingPong: the goal is
-    // recomputed each tick from what was last written.
+    // What the motor converges on, beside a speed. Move: one relative
+    // segment from rest, ended as asked. Target and PingPong: the end is
+    // recomputed each tick from what was last written, and the running move
+    // retargeted when it or its rates change.
     enum class Program : uint8_t { None, Move, PingPong, Target };
-    // Which way a segment's result went.
-    enum class Step : uint8_t { Wait, Started, Reached, Failed };
     void endProgram();  // brakes a running segment, then holds
     void enterProgram(Program program);
     float positionDegrees() const;  // under the lock
-    float degreesForMicrosteps(int32_t microsteps) const;
+    int64_t position256(float degrees) const;
     float programRpm() const;
     float programAcceleration() const;
-    // Starts the segment toward the current goal from rest.
-    Step startSegment(uint64_t nowUs);
+    // A refused start at rest: true while it may still be retried.
+    bool retry(uint64_t nowUs);
+    void runMove(uint64_t nowUs);
+    void runTarget(uint64_t nowUs);  // Target and PingPong
     // Runs the program from Running/Stopping/Holding/Moving/PingPong.
     void runProgram(uint64_t nowUs);
 
@@ -168,12 +171,12 @@ private:
     bool pingPongOriginSet_ = false;
     float pingPongOrigin_ = 0;
     bool pingPongOutward_ = true;
-    // The segment running: its end, its direction, its speed.
+    // The move running: its end (Target and PingPong) and its rates, posted
+    // to TesserMotion again when one changes.
     bool segmentStarted_ = false;
-    bool segmentCancelled_ = false;  // braking to rest, to chase anew
-    float segmentEnd_ = 0;
-    int segmentDirection_ = 0;
+    int64_t segmentEnd256_ = 0;
     float segmentRpm_ = 0;
+    float segmentAcceleration_ = 0;
     // Refused moveRelative() calls at rest, retried until this.
     uint64_t retryUntilUs_ = 0;
     bool retrying_ = false;

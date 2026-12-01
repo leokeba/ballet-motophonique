@@ -9,9 +9,8 @@ using MoveState = tessermotion::StepDirMotor::MoveState;
 
 namespace {
 
-// A moveRelative() refused at rest (the last pulses of a velocity train
-// still draining) is tried again each tick for this long before the program
-// gives up.
+// A move TesserMotion refuses at rest is tried again each tick for this long
+// before the program gives up.
 constexpr uint64_t kRetryUs = 1000000;
 // TesserMotion's ceiling on a finite move's acceleration, µsteps/s².
 constexpr float kMaxMoveAcceleration = 4000000.0f;
@@ -29,7 +28,6 @@ void Motor::endProgram() {
     if (program_ != Program::None && segmentStarted_ && stepper_) stepper_->hold();
     program_ = Program::None;
     segmentStarted_ = false;
-    segmentCancelled_ = false;
     retrying_ = false;
 }
 
@@ -59,7 +57,6 @@ bool Motor::moveDegrees(float degrees, float maxRpm, float accelerationRpmPerSec
     moveDegrees_ = degrees;
     moveMaxRpm_ = maxRpm > limit ? limit : maxRpm;
     moveAccelerationRpmPerSecond_ = accelerationRpmPerSecond;
-    segmentCancelled_ = false;
     enterProgram(Program::Move);
     return true;
 }
@@ -129,12 +126,11 @@ float Motor::positionDegrees() const {
                                static_cast<double>(settings.stepsPerTurn)));
 }
 
-float Motor::degreesForMicrosteps(int32_t microsteps) const {
+int64_t Motor::position256(float degrees) const {
     float ratio = settings.ratio > 0 ? settings.ratio : 1;
-    uint16_t resolution = drive_.microsteps();
-    if (resolution == 0 || settings.stepsPerTurn == 0) return 0;
-    return static_cast<float>(static_cast<double>(microsteps) * 360.0 * ratio /
-                              (static_cast<double>(settings.stepsPerTurn) * resolution));
+    return llround(static_cast<double>(degrees) * static_cast<double>(settings.stepsPerTurn) *
+                   static_cast<double>(tessermotion::StepDirMotor::kPositionUnitsPerFullStep) /
+                   (360.0 * static_cast<double>(ratio)));
 }
 
 float Motor::clampTravel(float degrees) const {
@@ -165,60 +161,179 @@ float Motor::programAcceleration() const {
     return acceleration;
 }
 
-Motor::Step Motor::startSegment(uint64_t nowUs) {
-    if (!stepper_) return Step::Failed;
-    if (!stepper_->commandedPositionValid()) {
-        // A target or ping-pong waits for a re-zero; a move was counted from
-        // a position that is gone.
-        return program_ == Program::Move ? Step::Failed : Step::Wait;
+bool Motor::retry(uint64_t nowUs) {
+    if (!retrying_) {
+        retrying_ = true;
+        retryUntilUs_ = nowUs + kRetryUs;
+    }
+    return nowUs < retryUntilUs_;
+}
+
+// The page's Move: one relative segment from rest, refused unless idle when
+// asked (moveDegrees()), so TesserMotion's adding to a running move isn't
+// used.
+void Motor::runMove(uint64_t nowUs) {
+    MoveState moving = stepper_->moveState();
+    if (segmentStarted_) {
+        if (moving == MoveState::Running || moving == MoveState::Stopping) {
+            // Lowering the limit below a move's speed ends the move.
+            float limit = fabsf(settings.limit);
+            if (!isfinite(limit) || moveMaxRpm_ > limit) {
+                stepper_->hold();
+                program_ = Program::None;
+                segmentStarted_ = false;
+                return;
+            }
+            state_ = State::Moving;
+            return;
+        }
+        segmentStarted_ = false;
+        program_ = Program::None;
+        if (moving == MoveState::Complete || moving == MoveState::Cancelled) {
+            state_ = State::Holding;
+        } else {  // failed or interrupted: the position may be unknown
+            drive_.hold();
+            state_ = drive_.enabled() ? State::Holding : State::Halted;
+        }
+        return;
+    }
+    // From a speed still ramping down: rest first.
+    if (drive_.actualVelocity() != 0) {
+        if (state_ != State::Stopping) drive_.hold();
+        state_ = State::Stopping;
+        return;
     }
     float rpm = programRpm();
-    if (rpm <= 0) return program_ == Program::Move ? Step::Failed : Step::Wait;  // a limit of 0 holds
-
     float from = positionDegrees();
     int32_t steps = 0;
-    if (program_ == Program::Move) {
-        if (!microstepsForDegrees(clampTravel(from + moveDegrees_) - from, steps)) return Step::Failed;
-    } else if (program_ == Program::Target) {
-        if (!microstepsForDegrees(clampTravel(target_) - from, steps)) return Step::Failed;
-    } else {
-        if (!pingPongOriginSet_) {
-            pingPongOrigin_ = from;
-            pingPongOriginSet_ = true;
-            pingPongOutward_ = true;
-        }
-        // Each leg goes its own way: an end already reached or passed (a
-        // span shortened on the way out, the travel window) turns it round.
-        bool found = false;
-        for (int leg = 0; leg < 2 && !found; leg++) {
-            float end = pingPongOutward_ ? pingPongOrigin_ + settings.pingPongSpan : pingPongOrigin_;
-            if (!microstepsForDegrees(clampTravel(end) - from, steps)) return Step::Failed;
-            found = pingPongOutward_ ? steps > 0 : steps < 0;
-            if (!found) pingPongOutward_ = !pingPongOutward_;
-        }
-        if (!found) return Step::Reached;  // no room between the ends: held
+    bool ok = stepper_->commandedPositionValid() && rpm > 0 &&
+              microstepsForDegrees(clampTravel(from + moveDegrees_) - from, steps);
+    if (ok && steps == 0) {  // clamped to where it is
+        program_ = Program::None;
+        state_ = State::Holding;
+        return;
     }
-    if (steps == 0) return Step::Reached;
-
     float speed = microstepsPerSecond(rpm);
     float speedLimit = stepper_->settings.maxSpeed;
     if (isfinite(speedLimit) && speedLimit > 0 && speed > speedLimit) speed = speedLimit;
     float acceleration = programAcceleration();
-    if (!isfinite(speed) || speed <= 0 || !stepper_->moveRelative(steps, speed, acceleration, acceleration)) {
-        if (!retrying_) {
-            retrying_ = true;
-            retryUntilUs_ = nowUs + kRetryUs;
-        }
-        return nowUs < retryUntilUs_ ? Step::Wait : Step::Failed;
+    if (ok && stepper_->moveRelative(steps, speed, acceleration, acceleration)) {
+        retrying_ = false;
+        segmentStarted_ = true;
+        state_ = State::Moving;
+        return;
     }
+    if (ok && retry(nowUs)) {
+        state_ = State::Holding;
+        return;
+    }
+    program_ = Program::None;
     retrying_ = false;
-    segmentStarted_ = true;
-    segmentCancelled_ = false;
-    segmentEnd_ = from + degreesForMicrosteps(steps);
-    segmentDirection_ = steps > 0 ? 1 : -1;
-    segmentRpm_ = rpm;
-    state_ = program_ == Program::PingPong ? State::PingPong : State::Moving;
-    return Step::Started;
+    drive_.hold();
+    state_ = drive_.enabled() ? State::Holding : State::Halted;
+}
+
+// Target and ping-pong: TesserMotion's moveTo() toward the end now, posted
+// again whenever the end or the rates change (a retarget: on to the new end,
+// or braking and coming back).
+void Motor::runTarget(uint64_t nowUs) {
+    MoveState moving = stepper_->moveState();
+    bool active = segmentStarted_ && (moving == MoveState::Running || moving == MoveState::Stopping);
+    if (segmentStarted_ && !active) {
+        segmentStarted_ = false;
+        if (moving != MoveState::Complete && moving != MoveState::Cancelled) {
+            // Failed or interrupted: the position may be unknown.
+            program_ = Program::None;
+            retrying_ = false;
+            drive_.hold();
+            state_ = drive_.enabled() ? State::Holding : State::Halted;
+            return;
+        }
+        // A leg reached: the other end next.
+        if (program_ == Program::PingPong && moving == MoveState::Complete) pingPongOutward_ = !pingPongOutward_;
+    }
+    State resting = drive_.actualVelocity() != 0 ? State::Stopping : State::Holding;
+    if (!active) {
+        // A speed braking out is taken over by the move (TesserMotion
+        // 57d5034); hold() sets its velocity to 0 first.
+        if (resting == State::Stopping && state_ != State::Stopping) drive_.hold();
+        if (!stepper_->commandedPositionValid()) {  // waits for a re-zero
+            state_ = resting;
+            return;
+        }
+    }
+    float rpm = programRpm();
+    if (rpm <= 0) {  // a limit of 0: held where the move brakes to
+        if (active) stepper_->hold();
+        state_ = resting;
+        return;
+    }
+
+    float from = positionDegrees();  // exact at rest; a running move's start otherwise
+    if (program_ == Program::PingPong && !pingPongOriginSet_ && !active) {
+        pingPongOrigin_ = from;
+        pingPongOriginSet_ = true;
+        pingPongOutward_ = true;
+    }
+    float end = 0;
+    if (program_ == Program::Target) {
+        end = clampTravel(target_);
+    } else {
+        end = clampTravel(pingPongOutward_ ? pingPongOrigin_ + settings.pingPongSpan : pingPongOrigin_);
+    }
+    if (!active) {
+        int32_t steps = 0;
+        if (!microstepsForDegrees(end - from, steps)) {
+            endProgram();
+            state_ = resting;
+            return;
+        }
+        if (program_ == Program::PingPong && (pingPongOutward_ ? steps <= 0 : steps >= 0)) {
+            // That end is already reached or passed (a span shortened, the
+            // travel window): the other one.
+            pingPongOutward_ = !pingPongOutward_;
+            end = clampTravel(pingPongOutward_ ? pingPongOrigin_ + settings.pingPongSpan : pingPongOrigin_);
+            if (!microstepsForDegrees(end - from, steps) || (pingPongOutward_ ? steps <= 0 : steps >= 0)) {
+                state_ = resting;  // no room between the ends: held
+                return;
+            }
+        }
+        if (steps == 0) {  // there
+            state_ = resting;
+            return;
+        }
+    }
+
+    int64_t end256 = position256(end);
+    float acceleration = programAcceleration();
+    State going = program_ == Program::PingPong ? State::PingPong : State::Moving;
+    if (active && end256 == segmentEnd256_ && rpm == segmentRpm_ && acceleration == segmentAcceleration_) {
+        state_ = going;
+        return;
+    }
+    float speed = microstepsPerSecond(rpm);
+    float speedLimit = stepper_->settings.maxSpeed;
+    if (isfinite(speedLimit) && speedLimit > 0 && speed > speedLimit) speed = speedLimit;
+    if (stepper_->moveTo(end256, speed, acceleration, acceleration)) {
+        retrying_ = false;
+        segmentStarted_ = true;
+        segmentEnd256_ = end256;
+        segmentRpm_ = rpm;
+        segmentAcceleration_ = acceleration;
+        state_ = going;
+        return;
+    }
+    if (active) {  // the running move goes on; posted again next tick
+        state_ = going;
+        return;
+    }
+    if (retry(nowUs)) {
+        state_ = resting;
+        return;
+    }
+    endProgram();
+    drive_.hold();
+    state_ = drive_.enabled() ? State::Holding : State::Halted;
 }
 
 void Motor::runProgram(uint64_t nowUs) {
@@ -228,80 +343,10 @@ void Motor::runProgram(uint64_t nowUs) {
         state_ = State::Holding;
         return;
     }
-    if (segmentStarted_) {
-        MoveState moving = stepper_->moveState();
-        if (moving == MoveState::Running || moving == MoveState::Stopping) {
-            float limit = fabsf(settings.limit);
-            if (program_ == Program::Move) {
-                // Lowering the limit below a move's speed ends the move.
-                if (!isfinite(limit) || moveMaxRpm_ > limit) {
-                    stepper_->hold();
-                    program_ = Program::None;
-                    segmentStarted_ = false;
-                    return;
-                }
-            } else if (!segmentCancelled_) {
-                // Braked, then chased anew: past the limit (at the new one),
-                // or a goal the segment would pass (TesserMotion's moves
-                // can't be retargeted; DIR changes only at rest anyway).
-                bool cancel = !isfinite(limit) || segmentRpm_ > limit;
-                float goal = 0;
-                bool hasGoal = true;
-                if (program_ == Program::Target) {
-                    goal = clampTravel(target_);
-                } else if (pingPongOutward_) {
-                    goal = clampTravel(pingPongOrigin_ + settings.pingPongSpan);
-                } else {
-                    hasGoal = false;  // the way back ends where it started
-                }
-                float tolerance = degreesForMicrosteps(1) / 2;
-                if (hasGoal && (goal - segmentEnd_) * static_cast<float>(segmentDirection_) < -tolerance) {
-                    cancel = true;
-                }
-                if (cancel) {
-                    stepper_->hold();
-                    segmentCancelled_ = true;
-                }
-            }
-            state_ = program_ == Program::PingPong ? State::PingPong : State::Moving;
-            return;
-        }
-        segmentStarted_ = false;
-        segmentCancelled_ = false;
-        if (moving != MoveState::Complete && moving != MoveState::Cancelled) {
-            // Failed or interrupted: the position may be unknown.
-            program_ = Program::None;
-            drive_.hold();
-            state_ = drive_.enabled() ? State::Holding : State::Halted;
-            return;
-        }
-        if (program_ == Program::Move) {
-            program_ = Program::None;
-            state_ = State::Holding;
-            return;
-        }
-        // A target or ping-pong goes on toward its goal at once.
-    }
-    // From a speed: down to rest first.
-    if (drive_.actualVelocity() != 0) {
-        if (state_ != State::Stopping) drive_.hold();
-        state_ = State::Stopping;
-        return;
-    }
-    switch (startSegment(nowUs)) {
-        case Step::Started:
-            return;
-        case Step::Wait:
-        case Step::Reached:
-            if (program_ == Program::Move) program_ = Program::None;
-            state_ = State::Holding;
-            return;
-        case Step::Failed:
-            program_ = Program::None;
-            retrying_ = false;
-            drive_.hold();
-            state_ = drive_.enabled() ? State::Holding : State::Halted;
-            return;
+    if (program_ == Program::Move) {
+        runMove(nowUs);
+    } else {
+        runTarget(nowUs);
     }
 }
 
@@ -412,7 +457,6 @@ void Motor::update(uint64_t nowUs) {
             if (!drive_.enabled()) {
                 program_ = Program::None;
                 segmentStarted_ = false;
-                segmentCancelled_ = false;
                 state_ = State::Halted;
                 return;
             }
@@ -437,7 +481,6 @@ void Motor::update(uint64_t nowUs) {
             if (!drive_.enabled()) {
                 program_ = Program::None;
                 segmentStarted_ = false;
-                segmentCancelled_ = false;
                 state_ = State::Halted;
                 return;
             }
@@ -466,7 +509,6 @@ void Motor::update(uint64_t nowUs) {
 void Motor::stop() {
     program_ = Program::None;
     segmentStarted_ = false;
-    segmentCancelled_ = false;
     retrying_ = false;
     drive_.enable(false);
     state_ = State::Halted;

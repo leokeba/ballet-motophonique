@@ -192,10 +192,11 @@ void mountTree(tesser::Api& api, Motors& motors, tessermotion::Motion& motion, c
         if (describeMotorDrive) describeMotorDrive(*motor, i);
         // The motor claims its drive at begin(): the drive's raw controls are
         // dead here. Hide the ones the tree replaces — stop (Stop does it
-        // through the motor), moveRelative (Move and Ping-pong) and the ramp
-        // (acceleration sets it, every tick) — leaving enabled and velocity
-        // as readouts, disabled by their own claim hints.
-        for (const char* name : {"stop", "moveRelative"}) {
+        // through the motor), moveRelative and moveTo (Move, the target and
+        // Ping-pong), zeroCommandedPosition and setCommandedPosition (Re-zero)
+        // and the ramp (acceleration sets it, every tick) — leaving enabled
+        // and velocity as readouts, disabled by their own claim hints.
+        for (const char* name : {"stop", "moveRelative", "moveTo", "zeroCommandedPosition", "setCommandedPosition"}) {
             if (tesser::Node* node = motor->child(name)) static_cast<tesser::ActionNode*>(node)->ui("visibleWhen", "claimed=false");
         }
         if (tesser::Node* ramp = motor->child("ramp")) static_cast<Object*>(ramp)->ui("visibleWhen", "claimed=false");

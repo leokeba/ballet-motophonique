@@ -62,11 +62,19 @@ struct ChoreoRig {
             if (motor.state() == ChoreoState::Holding && !output.running()) return;
         }
     }
-    // Waits for the next leg of a ping-pong (it starts a tick or two after
-    // the last, once the output has stopped), then plays it to its end.
+    // Plays the move running (a ping-pong's leg, braking and coming back
+    // when retargeted) to its end, then ticks once: the next leg starts.
+    // TesserMotion's getters settle a drained train themselves, so the end
+    // is seen before the tick that moves on.
     void finishLeg() {
-        for (int i = 0; i < 10 && !output.running(); ++i) tick();
-        output.pump(1000000);
+        using Move = tessermotion::StepDirMotor::MoveState;
+        for (int i = 0; i < 40; ++i) {
+            for (int j = 0; j < 10 && !output.running(); ++j) tick();
+            output.pump(1000000);
+            Move m = stepper.moveState();
+            if (m == Move::Complete || m == Move::Cancelled) break;
+            tick();
+        }
         tick();
     }
 
@@ -159,8 +167,10 @@ TEST(target_behind_the_move_brakes_and_comes_back) {
     CHECK(r.output.pump(5000) > 0);  // about 35° out
     CHECK(r.set("/motors/1/target", "10") == tesser::Status::Ok);
     r.tick();
-    // Braking: the move toward 360 would pass 10.
-    CHECK(r.stepper.moveState() == tessermotion::StepDirMotor::MoveState::Stopping);
+    // Retargeted (TesserMotion's moveTo): one move, braking past 10 and
+    // coming back, never ending at 360.
+    CHECK(r.stepper.moveState() == tessermotion::StepDirMotor::MoveState::Running);
+    CHECK(r.motor.state() == ChoreoState::Moving);
     r.settle();
     CHECK(r.motor.state() == ChoreoState::Holding);
     CHECK(near(r.motor.position(), 10, 0.01));
@@ -259,15 +269,17 @@ TEST(ping_pong_span_applies_on_the_way_out) {
     CHECK(r.set("/motors/1/pingPong/on", "true") == tesser::Status::Ok);
     r.tick(3);
     CHECK(r.output.pump(5000) > 0);  // about 35° out of 90
-    // Shorter than where it is: it brakes, and turns back.
+    // Shorter than where it is: the leg out is retargeted, braking past the
+    // new end and coming back to it, then the leg back.
     CHECK(r.set("/motors/1/pingPong/span", "20") == tesser::Status::Ok);
     r.tick();
-    CHECK(r.stepper.moveState() == tessermotion::StepDirMotor::MoveState::Stopping);
-    r.finishLeg();  // braked
-    r.finishLeg();  // back to where it started
-    CHECK(near(r.motor.position(), 0, 0.01));
+    CHECK(r.stepper.moveState() == tessermotion::StepDirMotor::MoveState::Running);
     r.finishLeg();
     CHECK(near(r.motor.position(), 20, 0.01));  // the new span
+    r.finishLeg();
+    CHECK(near(r.motor.position(), 0, 0.01));
+    r.finishLeg();
+    CHECK(near(r.motor.position(), 20, 0.01));
     // Longer, on the way back: the next leg out goes further.
     r.tick(2);
     CHECK(r.output.pump(1000) > 0);
@@ -299,8 +311,10 @@ TEST(ping_pong_goes_on_slower_under_a_lowered_limit) {
     CHECK(r.output.pump(10) > 0);
     r.motor.settings.limit = 10;
     r.tick();
-    CHECK(r.stepper.moveState() == tessermotion::StepDirMotor::MoveState::Stopping);
-    r.finishLeg();  // braked
+    // The leg running slows down to the limit (its rates posted again).
+    CHECK(r.stepper.moveState() == tessermotion::StepDirMotor::MoveState::Running);
+    r.finishLeg();
+    CHECK(near(r.motor.position(), 90, 0.01));
     r.output.periods.clear();
     r.finishLeg();  // out again, at the limit
     CHECK(r.motor.state() == ChoreoState::PingPong);
@@ -379,4 +393,38 @@ TEST(choreography_nodes_access_and_persistence) {
     CHECK_EQ(r.motor.settings.travelMax, 720.0f);
     CHECK_EQ(r.motor.targetDegrees(), 0.0f);
     CHECK(!r.motor.pingPongOn());
+}
+
+TEST(target_move_speed_applies_to_the_running_move) {
+    ChoreoRig r;
+    r.motor.settings.moveSpeed = 30;
+    CHECK(r.set("/motors/1/target", "720") == tesser::Status::Ok);
+    r.tick(3);
+    for (int i = 0; i < 10; i++) {
+        r.output.pump(2000);
+        r.tick();
+    }
+    CHECK(r.set("/motors/1/moveSpeed", "10") == tesser::Status::Ok);
+    r.tick();
+    CHECK(r.stepper.moveState() == tessermotion::StepDirMotor::MoveState::Running);  // not ended
+    r.output.periods.clear();
+    r.output.pump(30000);  // past the queued block and the slowdown
+    r.output.periods.erase(r.output.periods.begin(), r.output.periods.end() - 100);
+    for (uint32_t period : r.output.periods) CHECK(period >= 1172u);  // 10 rpm at 256 microsteps
+    r.settle(200);
+    CHECK(near(r.motor.position(), 720, 0.01));
+}
+
+TEST(the_stepper_tree_cant_move_a_claimed_motor) {
+    ChoreoRig r;
+    r.tick(2);
+    // TesserMotion's own actions under /motors/1, claimed by the motor: a
+    // master can't move it or rewrite its position around the motor.
+    CHECK(r.set("/motors/1/moveTo", R"({"position256":51200,"maxSpeed":1000,"acceleration":1000,"deceleration":1000})") !=
+          tesser::Status::Ok);
+    CHECK(r.set("/motors/1/setCommandedPosition", R"({"position256":5000})", tesser::Access::Admin) !=
+          tesser::Status::Ok);
+    r.tick(3);
+    CHECK(!r.output.running());
+    CHECK(near(r.motor.position(), 0, 0.001));
 }
