@@ -81,6 +81,11 @@ extern "C" void app_main() {
     // UDP's own task (in TesserKIT's they wait about 10 ms more); NowTP on by
     // default, the primary way Leo configures the boards.
     espNow.maxCalls(10);
+    // Several access points under one name on different channels split the
+    // nodes by channel (photophonique's DESIGN section 8): every controller prefers
+    // channel 1, so the group stays together where an access point is heard
+    // there, and joins any other when none is (strict at /sys/nowtp/channelLock).
+    espNow.channel(1).channelLock(tesserkit::NowTp::Lock::Prefer);
     udp.maxCalls(10).ownTask(true);
     peers.order("udp/ethernet, nowtp");
     // The show's discovery group, as photophonique's: its master mounts only

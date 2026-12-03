@@ -5,8 +5,8 @@
 # own deps.lock for the ones it shares. Update it with scripts/pin.sh, after
 # the siblings' commits are pushed, and commit it with the change that needs
 # them.
-leokeba/TesserAPI@acc17d21c3496087f9e2bd6ec5bf4b1cb4a719ad
-leokeba/TesserUI@5bfca6a71baa2b2fafa12031151955eaef184b47
-leokeba/NowTP@7c3ddf25e1badc05cbc2dcee5db5feb92d7caf97
-leokeba/TesserKIT@c70614d153d52119722adbf0071759a99b258be7
+leokeba/TesserAPI@e6b9b37458134d50b3c64ff3aecee4d73121459c
+leokeba/TesserUI@ef427278ef986c630a29607dd2f882cf711f59b9
+leokeba/NowTP@e4f7f3d5a067ffafa2378b7404123efb4370f0d7
+leokeba/TesserKIT@81a5ec7b9105850b5b8bfb83e1c1e94f7fe7ca4f
 leokeba/TesserMotion@e4bdab8f7d06b6eb970995471963655400991c7a
