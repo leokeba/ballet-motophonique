@@ -134,6 +134,14 @@ void describe(Object& o, Motor& m) {
         .writeAccess(Access::User)
         .doc("To 0: ends a move, a target or ping-pong, ramps down and holds, the driver left on at its hold "
              "current. Always available: at rest it changes nothing");
+    o.action("disable", [&m, &o] {
+         m.stop();
+         o.changed();
+     })
+        .label("Disable")
+        .writeAccess(Access::User)
+        .doc("The driver off at once, no hold current: the motor turns freely by hand, and is halted. A speed "
+             "written turns it again");
     o.action("zeroPosition", [&m, &o] {
          if (!m.zeroPosition()) {
              return tesser::Check::fail(

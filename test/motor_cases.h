@@ -317,6 +317,25 @@ TEST(motor_stops_on_a_ramp_and_holds_at_zero) {
     CHECK(r.driver[0].enabled());
 }
 
+TEST(motor_disable_frees_the_driver_and_halts) {
+    StepDirMotorRig r;
+    CHECK(r.call("/motors/1/speed", "30") == tesser::Status::Ok);
+    r.tick(3);
+    CHECK(r.driver.enabled());
+    CHECK(r.call("/motors/1/disable", "null") == tesser::Status::Ok);
+    CHECK(!r.driver.enabled());  // off: no hold current, the motor is free
+    CHECK(r.motor.state() == State::Halted);
+    r.tick(3);
+    CHECK(!r.driver.enabled());  // stays off until a speed is written
+    CHECK(r.call("/motors/1/speed", "0") == tesser::Status::Ok);
+    r.tick(3);
+    CHECK(!r.driver.enabled());  // 0 leaves the halt but doesn't energise
+    CHECK(r.motor.state() == State::Stopped);
+    CHECK(r.call("/motors/1/speed", "30") == tesser::Status::Ok);
+    r.tick(3);
+    CHECK(r.driver.enabled());  // a speed other than 0 turns it again
+}
+
 TEST(motor_turns_from_holding_without_settling) {
     Rig r;
     r.motor[0].settings.acceleration = 0;
