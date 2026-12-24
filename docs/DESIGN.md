@@ -162,6 +162,7 @@ A motor's page (`/motors/n`) keeps the motor: `Speed`, then `State`, the speed n
 
 - Settings are stored by TesserKIT (LittleFS, `Files`), restored by `Device::begin()`, before Motion starts. The speeds aren't among them.
 - The partition table is TesserKIT's `tesserkit_4mb_files.csv`: two 1.75 MB OTA slots, LittleFS, a core dump. A new image rolls back unless it confirms itself.
+- The ESP-IDF settings are TesserKIT's shared ones (`cmake/app.defaults`: WebSocket, rollback, core dumps with the whole ELF hash, IPv4 only, silent assertions and check messages), then `firmware/sdkconfig.defaults`, which wins; TesserKIT, TesserAPI and NowTP are built with link-time optimisation. 2026-12-24, on the same pins (TesserKIT a3686da, this Mac's ESP-IDF 6.1): 1,577,840 bytes rather than 1,670,256, 251 KB free in the slot rather than 161.
 - Updates from this repository's GitHub releases (`ballet-motophonique-{target}.bin`), checked daily, or uploaded. During an update, `motion.stopAll()` halts every motor.
 - **The repository isn't on GitHub yet** (2026-11-12): `leokeba/ballet-motophonique` is assumed. Once Leo creates it, each push to `main` releases (`.github/workflows/release.yml`, as photophonique's: host tests, TesserKIT's `firmware.yml` on ESP-IDF 6.1, the macOS bridge, the launcher on Pages).
 
