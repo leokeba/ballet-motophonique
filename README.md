@@ -32,6 +32,10 @@ On the master, name this controller in an ensemble slot (`/ensemble/1/device`, i
 
 64 stops and holds the motor, 0 turns it at −60 rpm, 127 at +60. The speed holds until the next value: no `renew` is needed.
 
+### In time with the lights
+
+Set the master's `/ensemble/timing` to `preloaded` ("In time"): while its recorder is stopped, it sends this controller its part of the recording (the slot's `part` says `ready`), and every controller starts its own together, on a shared clock. The motors then no longer depend on the network while the recording plays. A motor controller that restarts during it joins again where the recording is, its motors turning.
+
 ## Controlling the motors
 
 On the Motors page, the slider sets the requested speed in rpm (negative reverses; 0 stops and holds). “Now” is the ramped speed, not the request; `absent` means the driver did not respond. “Stop all” sets every motor to 0.

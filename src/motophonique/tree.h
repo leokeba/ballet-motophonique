@@ -20,6 +20,8 @@ struct Motors {
 
     // Every speed to 0: each motor ramps down and holds.
     void stopAll();
+    // Each motor halted, and none turning until block(false) (Motor::block()).
+    void block(bool on);
 };
 
 struct MoveRequest {

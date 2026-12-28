@@ -41,6 +41,11 @@ tesserkit::Auth auth(dev);    // open until an admin account exists
 tesserkit::UdpApi udp(dev);   // the master reaches the motors over UDP
 tesserkit::Peers peers(dev);  // how the other controllers are reached (UDP, then NowTP)
 tesserkit::Log logs(dev);     // the firmware's log, as events and a file
+// Playing in time (docs/DESIGN.md section 5.5): the ensemble's network time,
+// over UDP and ESP-NOW, and this controller's own part of the master's
+// recording, at /part.
+tesserkit::NetworkClock netClock(dev, &udp);
+tesserkit::Timeline part(dev, "part");
 // The launcher's USB way: envelopes on the console's UART, one per line, with
 // Admin access (physical access). Logs stay at warnings, so that few land in
 // the middle of a reply (sdkconfig.defaults).
@@ -127,8 +132,10 @@ extern "C" void app_main() {
     static tesserui::Views views(api);
     motophonique::addViews(views, motors);
 
-    // Nothing turns while new firmware is written.
+    // Nothing turns while new firmware is written, whatever a master or a
+    // part playing writes meanwhile.
     dev.onState([](tesserkit::State s) {
+        motors.block(s == tesserkit::State::Updating);
         if (s == tesserkit::State::Updating) motion.stopAll();
     });
 

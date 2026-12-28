@@ -128,6 +128,10 @@ public:
     // `degrees` within the travel window. Under the lock.
     float clampTravel(float degrees) const;
 
+    // Halted at once, and kept from turning until block(false): what is asked
+    // meanwhile (a master's writes, a part playing) waits, its driver off.
+    void block(bool on);
+
     // Part
     void begin() override;
     void update(uint64_t nowUs) override;
@@ -161,6 +165,7 @@ private:
     float speed_ = 0;  // never stored: a motor boots stopped
     State state_ = State::Stopped;
     uint64_t sinceUs_ = 0;  // entered Settling
+    bool blocked_ = false;  // block()
     bool booted_ = false;   // the first update, which sees what the chip found
     uint64_t coastUntilUs_ = 0;
     Program program_ = Program::None;

@@ -63,8 +63,20 @@ endif()
 set(TESSERUI_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 add_subdirectory("${TESSERUI_DIR}" "${CMAKE_BINARY_DIR}/tesserui")
 
+# TesserKIT on its fake platform, for the tests of a part played on a device
+# (test/part_cases.h): its real timeline, network clock and files.
+set(TESSERKIT_DIR "" CACHE PATH "TesserKIT source tree (default: ../TesserKIT)")
+if(NOT TESSERKIT_DIR)
+    get_filename_component(TESSERKIT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../TesserKIT" ABSOLUTE)
+endif()
+if(NOT EXISTS "${TESSERKIT_DIR}/CMakeLists.txt")
+    message(FATAL_ERROR "TesserKIT not found at ${TESSERKIT_DIR}: clone it there, or set TESSERKIT_DIR")
+endif()
+set(TESSERKIT_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+add_subdirectory("${TESSERKIT_DIR}" "${CMAKE_BINARY_DIR}/tesserkit")
+
 # Each checkout against deps.lock: a warning when it isn't the pinned commit
-# (TesserKIT and NowTP are the firmware's, beside this repository).
+# (NowTP is the firmware's, beside this repository).
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/deps.cmake")
 if(NOT TESSERAPI_DIR)
     get_filename_component(TESSERAPI_DIR "${TESSERMOTION_DIR}/../TesserAPI" ABSOLUTE)
@@ -72,7 +84,8 @@ endif()
 motophonique_check_sibling(TesserAPI "${TESSERAPI_DIR}")
 motophonique_check_sibling(TesserUI "${TESSERUI_DIR}")
 motophonique_check_sibling(TesserMotion "${TESSERMOTION_DIR}")
-foreach(dep TesserKIT NowTP)
+motophonique_check_sibling(TesserKIT "${TESSERKIT_DIR}")
+foreach(dep NowTP)
     get_filename_component(dir "${CMAKE_CURRENT_SOURCE_DIR}/../${dep}" ABSOLUTE)
     motophonique_check_sibling(${dep} "${dir}")
 endforeach()
@@ -87,7 +100,7 @@ target_compile_options(motophonique_core PRIVATE ${MOTOPHONIQUE_WARNINGS})
 
 enable_testing()
 add_executable(motophonique_tests test/test_main.cpp)
-target_link_libraries(motophonique_tests PRIVATE motophonique_core tessermotion_testing)
+target_link_libraries(motophonique_tests PRIVATE motophonique_core tessermotion_testing tesserkit_fake)
 set_target_properties(motophonique_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 target_compile_options(motophonique_tests PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
 add_test(NAME motophonique_tests COMMAND motophonique_tests)
@@ -102,7 +115,7 @@ target_compile_options(motophonique_demo PRIVATE -Wall -Wextra -Werror -fno-exce
 
 if(MOTOPHONIQUE_SANITIZE)
     # Every library in the binary, so it is instrumented alike.
-    foreach(t tesser_core tesserui_core tessermotion_core tessermotion_fake_hw tessermotion_testing
+    foreach(t tesser_core nowtp_core tesserkit_core tesserkit_fake tesserui_core tessermotion_core tessermotion_fake_hw tessermotion_testing
               motophonique_core motophonique_tests motophonique_demo)
         target_compile_options(${t} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer -g)
         target_link_options(${t} PRIVATE -fsanitize=address,undefined)

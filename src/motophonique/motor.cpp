@@ -463,7 +463,7 @@ void Motor::update(uint64_t nowUs) {
                 state_ = State::Absent;
                 return;
             }
-            if (nowUs < coastUntilUs_) return;  // still coasting
+            if (blocked_ || nowUs < coastUntilUs_) return;  // blocked, or still coasting
             drive_.enable(true);
             sinceUs_ = nowUs;
             state_ = State::Settling;
@@ -523,6 +523,12 @@ void Motor::update(uint64_t nowUs) {
             if (drive_.actualVelocity() == 0) state_ = State::Holding;
             return;
     }
+}
+
+void Motor::block(bool on) {
+    Guard g(lock());
+    if (on && !blocked_) stop();
+    blocked_ = on;
 }
 
 void Motor::stop() {

@@ -45,7 +45,7 @@ Pins (Leo, 2026-11-15; confirmed 2026-11-19): SPI SCK GPIO18, MOSI GPIO23, MISO 
 
 Only what is specific to the motors is here; the rest comes from the libraries, pinned in `deps.lock`:
 
-- **TesserKIT**: `Device`, `System` (`/sys/name`), `Network` (Wi-Fi, the access point, mDNS), `Firmware` (uploads, GitHub releases, rollback), `Files` (LittleFS: the settings), `Auth`, `UdpApi` (the API over UDP: the master's way here), `NowTp` (ESP-NOW, on by default — the primary way Leo configures the boards, 2026-11-25 — on channel 1, `prefer` (§13), testing, and time later), `Peers` (`/sys/peers`, and when a device is lost), `Log`; TesserAPI's serial transport on the console's UART (the launcher's USB way).
+- **TesserKIT**: `Device`, `System` (`/sys/name`), `Network` (Wi-Fi, the access point, mDNS), `Firmware` (uploads, GitHub releases, rollback), `Files` (LittleFS: the settings), `Auth`, `UdpApi` (the API over UDP: the master's way here), `NowTp` (ESP-NOW, on by default — the primary way Leo configures the boards, 2026-11-25 — on channel 1, `prefer` (§13), and network time), `NetworkClock` and `Timeline` (`/part`: played in time, §5.5), `Peers` (`/sys/peers`, and when a device is lost), `Log`; TesserAPI's serial transport on the console's UART (the launcher's USB way).
 - **TesserMotion**: `Motion` (the control task, 50 Hz); on the board `Tmc5160` on an `SpiBus` plus `StepDirMotor` on RMT, with the TMC5160 strapped for STEP/DIR.
 - **TesserUI**: the interface, and `Views` for the first page.
 
@@ -107,9 +107,20 @@ Leo, 2026-12-01: notes are the LEDs', CC drives the motors. A master's CC mappin
 - **The state** shows `moving` toward a target, `pingPong` on a leg, `stopping` from a speed or while braking, and `holding` once there.
 - **Read by name on the master** (photophonique f849488, 128229a, 2026-12-01): its recorder draws each target lane's travel from `moveSpeed`, `limit`, the step generator's `/drivers/n/step/settings/maxSpeed` (with `microsteps` there), `acceleration` and the travel window. Its mappings card shows `position` beside a `target`, and its Stop all calls `/motors/stop`. These names are part of the interface: don't rename them without telling photophonique.
 
-### 5.5 Timing across controllers *(later)*
+### 5.5 In time with the other controllers
 
-Photophonique's DESIGN §5.8 plans how the ensemble plays in time (NowTP's network time, measured first). The motors follow whatever it decides: NowTP is a component of this firmware (on by default), as it is there.
+Built 2026-12-28 (Leo's ask), on photophonique's DESIGN §5.8. With `/ensemble/timing` `preloaded` on the master, this controller has its own part of the recording ahead of time and plays it by itself, on the network time the ensemble shares; as played (the default there), it takes the master's writes as they arrive, as before. Nothing is set here.
+
+- **A part** is a TesserKIT timeline (its §5.27) at `/part`: `<ms> <path> <json>` lines, here the values the master's mappings give on their paths (`/motors/1/speed`, `target`, `moveSpeed`, ...). The master uploads it to `/part/content` while its recorder is stopped, and starts it 300 ms ahead with every other controller's. Each line is a set as the master's own would be: unsaved, and the master's (§5.3).
+- **How closely:** a line is applied on its millisecond, give or take the API lock; the motor takes it at the control loop's next tick, up to 20 ms later (50 Hz), then ramps. Two boards' ticks aren't aligned.
+- **A mapping with `renew`** stays the master's to stream. State needs none (§5.1).
+- **Stop:** the part stops, then the master writes each mapping's `rest`; without one the motor goes on as the part left it, as after a streamed replay.
+- **A lost master:** the part plays through a short loss. After Peers' silence and grace (§5.2) it stops, and the motors with it, on their ramps (§5.3).
+- **A controller that restarts** while the recording plays is sent its part's start again by the master, and joins where the recording is: each path's last value is written, so its motors turn again by themselves, once `start/coast` has passed. That is the master playing, not this controller resuming (§13): alone, it boots stopped. Its position counts from where it booted, so targets are off by what it had turned until a re-zero, as with streamed writes.
+- **A halt** (`disable`) and Stop all last until the part's next line for that motor, as they last until a streamed replay's next step. To stop a show's motors, stop the recorder.
+- **An update:** the motors are blocked while new firmware is written (§8), whatever the part writes.
+- **Access:** the upload needs `Admin`, which an open controller gives; once it has accounts, the master's must be an admin's.
+- **Together, update:** a controller without a timeline (a release before this one) plays as played, and the master's slot says so.
 
 ## 6. The tree
 
@@ -148,6 +159,7 @@ Persisted nodes are marked *(p)*. Writes to `/motors` need `User`, except `zeroP
                         actualVelocity, pulseOutputReady, pulseStartFailures, owner, claimed and its settings;
                         claimed by the motor too, so its controls are readouts
 /motion                 the control loop's statistics, group "Hardware"
+/part                   TesserKIT's timeline: this controller's part of the master's recording (§5.5)
 /peers                  the controllers nearby (UDP, NowTP)
 /sys                    TesserKIT
 ```
@@ -163,7 +175,7 @@ A motor's page (`/motors/n`) keeps the motor: `Speed`, then `State`, the speed n
 - Settings are stored by TesserKIT (LittleFS, `Files`), restored by `Device::begin()`, before Motion starts. The speeds aren't among them.
 - The partition table is TesserKIT's `tesserkit_4mb_files.csv`: two 1.75 MB OTA slots, LittleFS, a core dump. A new image rolls back unless it confirms itself.
 - The ESP-IDF settings are TesserKIT's shared ones (`cmake/app.defaults`: WebSocket, rollback, core dumps with the whole ELF hash, IPv4 only, silent assertions and check messages), then `firmware/sdkconfig.defaults`, which wins; TesserKIT, TesserAPI and NowTP are built with link-time optimisation. 2026-12-24, on the same pins (TesserKIT a3686da, this Mac's ESP-IDF 6.1): 1,577,840 bytes rather than 1,670,256, 251 KB free in the slot rather than 161.
-- Updates from this repository's GitHub releases (`ballet-motophonique-{target}.bin`), checked daily, or uploaded. During an update, `motion.stopAll()` halts every motor.
+- Updates from this repository's GitHub releases (`ballet-motophonique-{target}.bin`), checked daily, or uploaded. During an update every motor is halted and blocked (`Motors::block()`, 2026-12-28): what a master or a part writes meanwhile waits, the drivers off. Until then `motion.stopAll()` only halted them, and the next speed written turned one again. If the update fails, a motor written meanwhile takes the last value it was given; the others stay halted.
 - **The repository isn't on GitHub yet** (2026-11-12): `leokeba/ballet-motophonique` is assumed. Once Leo creates it, each push to `main` releases (`.github/workflows/release.yml`, as photophonique's: host tests, TesserKIT's `firmware.yml` on ESP-IDF 6.1, the macOS bridge, the launcher on Pages).
 
 ## 9. Requests to other layers
@@ -194,6 +206,8 @@ A gap goes to the lowest layer, asked of its agent; no workarounds here.
 2. **Firmware build** with ESP-IDF 6.1, against clean copies of `deps.lock`'s commits (AGENTS.md). 2026-11-12: in `espressif/idf:release-v6.1` (v6.1-1055) 1,637,040 bytes, 194 KB free in the slot, and the host tests with its GCC 13.3, 23 of 23; on this Mac's 6.1-dev, 1,615,696 bytes. With the lost master (TesserAPI 5a991e4): 1,638,352 bytes in the image, 192 KB free; GCC 13.3, 25 of 25. With holding at 0: GCC 13.3, 27 of 27, the image builds. With the group "ballet" (TesserKIT 8061847, TesserAPI 1334b5f, TesserUI 67286b1, 2026-11-13): GCC 13.3, 27 of 27, the image 1,644,288 bytes (186 KB free, 5.9 KB more than with the lost master). 2026-12-03, on the pins of 81a5ec7 (TesserKIT), e6b9b37, ef42727, e4f7f3d and e4bdab8, with channel 1 `prefer` and silent assertions, in `espressif/idf:release-v6.1`: 1,691,488 bytes, 144 KB free (8 %); this Mac's 6.1-dev snapshot, 1,667,984 bytes. The host tests on this Mac, 56 of 56 (GCC 13 not run). The finite-move and ping-pong commands are host-tested against a fake TMC5160 and pulse output, with a hold ending a move (ramped down to its position, holding there, the driver still enabled) and the step/dir motor claiming its chip (its tree's controls refused); the board has not been flashed or moved. With a motor's hold and its claimed chip (TesserAPI 8b6294a, TesserUI e90523c, TesserMotion 42de010, 2026-11-25): GCC 12.2, 38 of 38, the image 1,723,968 bytes (108 KB free). With the one speed and ramp for moves, the movement page's ready (2026-11-25): GCC 12.2, 40 of 40, the image 1,725,552 bytes (109 KB free). With TesserUI 5bfca6a's fieldset forms and bounds pinned, and the first page called Overview (2026-11-25): GCC 12.2, 40 of 40, the image 1,726,336 bytes (106 KB free), flashed onto motor board 1 as v0.1.4-10-g47a4b62. With the target and ping-pong state (§5.4), 2026-12-01: on TesserMotion 4dde0a6, GCC 13.3 in `espressif/idf:release-v6.1` 50 of 50 and the image on this Mac's 6.1-dev 1,711,552 bytes (121 KB free); retargeted with `moveTo` on TesserMotion 57d5034 (pinned): GCC 13.3 in `espressif/idf:release-v6.1` 52 of 52, the image on this Mac's 6.1-dev 1,714,352 bytes (118 KB free); with live rates on TesserMotion 874ac20 (pinned): GCC 13.3 53 of 53, the image 1,715,296 bytes (117 KB free); with a speed taking over a move on TesserMotion e4bdab8 (pinned): GCC 13.3 54 of 54, the image 1,715,504 bytes (117 KB free). Siblings pinned at their GitHub heads (TesserAPI acc17d2, TesserUI 5bfca6a, NowTP 7c3ddf2, TesserKIT c70614d, TesserMotion e4bdab8; 2026-12-01, Leo's ask): in `espressif/idf:release-v6.1` (v6.1-1055) GCC 13.3 54 of 54, the image 1,741,216 bytes (92 KB free, 5 %: 26 KB more with the libraries' updates; watch it); not flashed.
 3. *(later)* **On the board**, with Leo: the master's `/peers` listing it with the group set, and leaving out a controller in another group; the TMC5160 found over SPI (if wired), the step generator's pulses on a scope, a motor turning at a speed written from the page, holding at 0, then from photophonique's master over UDP; a reset of the ESP32 alone while turning; the master lost.
 
+4. **In time** (§5.5). Host (`test/part_cases.h`, a TesserKIT device on its fake platform with its real `Files`, `NetworkClock` and `Timeline`, the motor on the fake TMC5160 and pulse output): speeds at their times, targets and ping-pong, nothing saved, a stop, a lost master, joining late, nothing turning during an update; 64 of 64 in all, Apple clang and GCC 14. On a board (2026-12-28, a classic ESP32 without PSRAM, no driver nor motor on it; photophonique's logic on an ESP32-S3 as the master; ESP-NOW and Wi-Fi): a looped 10 s recording of 230 controller points on a speed, a target and a move speed, 573 writes, none late nor missed, the latest applied 20 ms after its time, the speed right in 116 samples of 116; restarted mid-loop, back in its part 18 s after it went; the master restarted, the part stopped and the speed at 0 within 30 s. 102 KB of heap free at boot. This Mac's ESP-IDF 6.1-dev: 1,607,184 bytes, 222 KB free. Not tried: motors, Ethernet, two motor boards.
+
 ## 11. Roadmap
 
 | Phase | Content | Acceptance |
@@ -202,7 +216,7 @@ A gap goes to the lowest layer, asked of its agent; no workarounds here.
 | 1 | The board (§3): `board.h`, the TMC5160s on TesserMotion's step generator (§9), the motors' currents | A motor turning, ramping, reversing, stopping and holding from the page, with Leo |
 | 2 *(the lost master host-tested)* | Played by photophonique's master: a centred mapping over UDP (Ethernet or Wi-Fi), live and replayed; a lost master's motors stop (§5.3, §9) | A knob turning a motor both ways; the master unplugged, the motor stopping |
 | 3 | Releases and the launcher, once Leo creates the GitHub repository | A release installed from `/sys/firmware/github` |
-| 4 *(later)* | Timing across controllers (photophonique §5.8) | As decided there |
+| 4 *(built 2026-12-28; not on motors)* | In time with the other controllers (§5.5) | Two motor boards and the lights starting together, with Leo |
 
 ## 12. Open questions
 
@@ -218,6 +232,7 @@ For Leo:
 
 ## 13. Decisions
 
+- **Playing in time, the master's to choose** (Leo, 2026-12-28; photophonique's DESIGN §5.8, decided 2026-11-13): a timeline at `/part`, no setting here. A controller back from a restart joins its part again when the master says so, motors turning, as decided there for every node; `resume` stays off, so none does by itself.
 - **Motors in a firmware of their own** (Leo, 2026-11-12, photophonique DESIGN §13): an ordinary TesserKIT node with TesserMotion's drivers, on other boards, played by photophonique's master through its controller mappings; nothing of the MIDI side here.
 - **One signed speed, not stored** (2026-11-12): 0 stops, so a master needs one mapping per motor and no `renew`; never stored, so a motor always boots stopped (TesserAPI 8285ae6 would keep a stored speed's NVS quiet too, but Leo wants no speed at power-up). Built on Fluante's spinner (its start, ramp, halts, adoption at boot) with its `running` and `speed` merged.
 - **Leo's answers** (2026-11-12): the boards are classic ESP32 devkits with TMC5160s driven through STEP and DIR (their motion controller not usable), so the step generator is TesserMotion's to build (§9); the limits and defaults are fine (rpm, ±1000, 120 rpm, 60 rpm/s); speed 0 holds (§5.1); no resume after a halt; no speed at power-up (every motor boots stopped, the driver off).

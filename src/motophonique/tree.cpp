@@ -28,6 +28,10 @@ void describe(Object& o, MoveRequest& request) {
         .doc("Turn by, in degrees of output rotation; negative the other way");
 }
 
+void Motors::block(bool on) {
+    for (int i = 0; i < count; i++) items[i].block(on);
+}
+
 void Motors::stopAll() {
     for (int i = 0; i < count; i++) items[i].setSpeed(0);
 }
