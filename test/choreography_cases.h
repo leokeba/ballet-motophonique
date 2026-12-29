@@ -510,7 +510,7 @@ TEST(a_limit_the_pulses_cant_reach_is_said) {
     r.tick();
     CHECK(near(r.motor.reachableRpm(), 60, 0.01));
     CHECK_EQ(r.get("/motors/1/limitNotice"),
-             "\"60 rpm at most, not 120, with 256 microsteps: set 128 in Motor drivers to reach it\"");
+             "\"60 rpm at most, not 120, with 256 microsteps: stop the motor and set 128 in Motor drivers\"");
 
     // As fast as the limit asks, no more: 1000 rpm needs 8.
     CHECK(r.set("/motors/1/limit", "1000") == tesser::Status::Ok);
@@ -530,4 +530,66 @@ TEST(a_drive_that_makes_its_own_steps_has_no_highest_rate) {
     Rig r;
     CHECK(std::isinf(r.motor[0].reachableRpm()));
     CHECK_EQ(r.motor[0].limitNotice(), std::string());
+}
+
+// What the page shows of a motor (docs/DESIGN.md section 7): which of the
+// speed, the target, ping-pong and Move it follows, and what is wrong.
+TEST(the_mode_is_the_last_thing_written) {
+    ChoreoRig r;
+    using tesser::Status;
+    CHECK_EQ(r.get("/motors/1/mode"), "\"none\"");
+    CHECK(r.set("/motors/1/speed", "30") == Status::Ok);
+    r.tick(5);
+    CHECK_EQ(r.get("/motors/1/mode"), "\"speed\"");
+    CHECK(r.set("/motors/1/pingPong/on", "true") == Status::Ok);
+    CHECK_EQ(r.get("/motors/1/mode"), "\"pingPong\"");
+    CHECK(r.set("/motors/1/target", "10") == Status::Ok);
+    CHECK_EQ(r.get("/motors/1/mode"), "\"target\"");
+    r.settle();
+    CHECK_EQ(r.get("/motors/1/mode"), "\"target\"");  // held there
+    r.motor.setSpeed(0);
+    CHECK_EQ(r.get("/motors/1/mode"), "\"none\"");
+    r.tick(2);
+    CHECK(r.motor.moveDegrees(10, 30, 60));
+    CHECK_EQ(r.get("/motors/1/mode"), "\"move\"");
+    // Disabled underneath with a speed asked: nothing moves it.
+    r.motor.setSpeed(30);
+    r.tick(3);
+    r.motor.stop();
+    CHECK(r.motor.state() == ChoreoState::Halted);
+    CHECK_EQ(r.get("/motors/1/mode"), "\"none\"");
+}
+
+TEST(a_problem_is_said_and_goes_away) {
+    // DRV_STATUS (0x6F): bit 26 is the temperature warning, bit 27 a short.
+    ChoreoRig r;
+    r.tick(20);
+    CHECK_EQ(r.motor.problem(), std::string());
+
+    uint32_t& status = r.chip.regs[0x6F];
+    const uint32_t clear = status;
+    status = clear | (1u << 26);
+    r.tick(20);
+    CHECK(r.motor.problem().find("getting too hot") != std::string::npos);
+    status = clear | (1u << 27);
+    r.tick(20);
+    CHECK(r.motor.problem().find("short circuit") != std::string::npos);
+    status = clear;
+    r.tick(20);
+    CHECK_EQ(r.motor.problem(), std::string());
+
+    // Disabled while it moves: steps lost, until a re-zero.
+    CHECK(r.set("/motors/1/target", "90") == tesser::Status::Ok);
+    r.tick(3);
+    r.motor.stop();
+    r.tick(3);
+    CHECK(r.motor.problem().find("Position lost") != std::string::npos);
+    CHECK(r.set("/motors/1/target", "0") == tesser::Status::Ok);  // enabled, waiting
+    r.tick(3);
+    CHECK(r.motor.zeroPosition());
+    CHECK_EQ(r.motor.problem(), std::string());
+
+    r.chip.powered = false;
+    r.tick(20);
+    CHECK(r.motor.problem().find("doesn't answer") != std::string::npos);
 }

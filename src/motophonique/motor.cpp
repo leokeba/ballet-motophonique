@@ -386,6 +386,37 @@ Motor::State Motor::state() {
     return state_;
 }
 
+Motor::Mode Motor::mode() {
+    Guard g(lock());
+    switch (program_) {
+        case Program::Move:
+            return Mode::Move;
+        case Program::PingPong:
+            return Mode::PingPong;
+        case Program::Target:
+            return Mode::Target;
+        case Program::None:
+            break;
+    }
+    return speed_ != 0 && state_ != State::Halted ? Mode::Speed : Mode::None;
+}
+
+std::string Motor::problem() {
+    Guard g(lock());
+    if (!drive_.present()) return "The driver doesn't answer: check its power and wiring";
+    if (chip_) {
+        tessermotion::TmcDriver::Status s = chip_->status();
+        if (s.shortToGround || s.shortToSupply) return "The driver found a short circuit: check the motor's wires";
+        if (s.overtemperature) return "The driver is too hot and shut its output down";
+        if (s.driverError) return "The driver shut its output down";
+        if (s.overtemperatureWarning) return "The driver is getting too hot: lower its currents or cool it";
+    }
+    if (stepper_ && !stepper_->commandedPositionValid()) {
+        return "Position lost, the motor was interrupted: Go to and Ping-pong wait until Re-zero, on the motor's page";
+    }
+    return std::string();
+}
+
 float Motor::rpm() {
     Guard g(lock());
     float perRpm = microstepsPerSecond(1);
@@ -414,7 +445,7 @@ std::string Motor::limitNotice() {
                      static_cast<double>(limit), now);
     size_t at = n > 0 ? static_cast<size_t>(n) : 0;
     if (fit > 0) {
-        snprintf(text + at, sizeof(text) - at, ": set %d in Motor drivers to reach it", fit);
+        snprintf(text + at, sizeof(text) - at, ": stop the motor and set %d in Motor drivers", fit);
     } else {
         snprintf(text + at, sizeof(text) - at, ", nor with fewer: lower the limit");
     }

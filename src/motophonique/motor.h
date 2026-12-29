@@ -45,6 +45,9 @@ public:
                    // a reset of the chip): waits for a speed to be written
     };
 
+    // What moves the motor, or holds it at its end: the last of them written.
+    enum class Mode : uint8_t { None, Speed, Target, PingPong, Move };
+
     // The fastest speed the tree takes, either way, rpm.
     static constexpr float kMaxRpm = 1000;
 
@@ -121,6 +124,10 @@ public:
     bool ready();
     float speed();
     State state();
+    Mode mode();
+    // What keeps the motor from doing as asked: its driver absent or shut
+    // down, the position lost; "" when nothing does.
+    std::string problem();
     float rpm();  // the speed now, as the driver ramps it
     // The fastest the step generator's pulses turn it, rpm of output, at the
     // microsteps and gearing in effect (its settings.maxSpeed); infinity for

@@ -51,11 +51,25 @@ void describe(Object& o, Motor& m) {
              "stopped, its driver off. Faster than the limit turns at the limit");
     o.value("state", [&m] { return m.state(); },
             {"stopped", "absent", "settling", "running", "stopping", "holding", "moving", "pingPong", "halted"})
+        .ui("labels", "Stopped,No driver,Starting,Turning,Braking,Holding,Moving,Ping-pong,Halted")
         .watch()
         .doc("stopped: the driver off, as at boot. holding: at speed 0, the driver on at its hold current. absent: "
              "the driver doesn't answer. moving: a move, or on the way to the target. pingPong: moving between its "
              "ends until stopped. halted: the driver was disabled underneath; write a speed again. stopped "
              "with a speed: waiting for the motor to coast down at boot");
+    o.value("mode", [&m] { return m.mode(); }, {"none", "speed", "target", "pingPong", "move"})
+        .label("Controlled by")
+        .ui("labels", "Nothing,Speed,Go to,Ping-pong,Move")
+        .watch()
+        .doc("What the motor follows: the last written of its speed, its target, ping-pong and Move. Writing "
+             "another ends it, and so does Stop");
+    o.value("problem", [&m] { return m.problem(); })
+        .label("Problem")
+        .watch()
+        .ui("style", "warning")
+        .ui("visibleWhen", "problem!=")
+        .doc("What keeps the motor from doing as asked: its driver absent, too hot, shorted or shut down, or its "
+             "position lost. Empty when nothing does");
     o.value("rpm", [&m] { return m.rpm(); })
         .unit("rpm")
         .ui("precision", 1)
@@ -63,6 +77,7 @@ void describe(Object& o, Motor& m) {
         .doc("The speed now, as ramped. Approximate: the driver's clock isn't calibrated");
     o.value("position", [&m] { return m.position(); })
         .unit("°")
+        .ui("precision", 1)
         .watch()
         .doc("Open-loop commanded output position, from boot or the last re-zero; while a speed turns it, the "
              "position where it started. Valid only if positionValid is true");
@@ -118,9 +133,12 @@ void describe(Object& o, Motor& m) {
     // The state a master's CC mappings write (docs/DESIGN.md section 5.4):
     // never refused, so a mapping never toasts; the motor converges on it.
     o.value("target", [&m] { return m.targetDegrees(); }, [&m](float v) { m.setTarget(v); })
+        .label("Go to")
         .range(-100000, 100000)
         .step(0.1)
         .unit("°")
+        // Not a slider: a pixel of its range would be more than a turn.
+        .ui("widget", "number")
         .watch()
         .doc("Go to this position, degrees from zero, at the move speed; a new target on the way retargets the "
              "move. Clamped into mechanics' travel window. Not stored. Needs a known position (positionValid)");
@@ -142,6 +160,7 @@ void describe(Object& o, Motor& m) {
           m.setSpeed(0);
      })
         .label("Stop")
+        .ui("style", "danger")
         .writeAccess(Access::User)
         .doc("To 0: ends a move, a target or ping-pong, ramps down and holds, the driver left on at its hold "
              "current. Always available: at rest it changes nothing");
@@ -149,10 +168,13 @@ void describe(Object& o, Motor& m) {
          m.stop();
          o.changed();
      })
-        .label("Disable")
+        .label("Disable all")
+        // The board's drivers share one enable line (docs/DESIGN.md section 3).
+        .ui("confirm", "Disable every motor? They share one enable line: all stop at once and no longer hold, so "
+                       "a load on them can move.")
         .writeAccess(Access::User)
-        .doc("The driver off at once, no hold current: the motor turns freely by hand, and is halted. A speed "
-             "written turns it again");
+        .doc("Every motor's driver off at once (they share one enable line), no hold current: the motors turn freely "
+             "by hand, and are halted. A speed written turns a motor again");
     o.action("zeroPosition", [&m, &o] {
          if (!m.zeroPosition()) {
              return tesser::Check::fail(

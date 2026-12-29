@@ -132,6 +132,10 @@ Persisted nodes are marked *(p)*. Writes to `/motors` need `User`, except `zeroP
   1 … n/                label "Motor n"
     speed               −1000–1000 rpm, step 0.1, watched; not stored: 0 at boot; 0 holds
     state               stopped | absent | settling | running | stopping | holding | moving | pingPong | halted, watched
+    mode                what the motor follows, the last written: none | speed | target | pingPong | move, watched;
+                        label "Controlled by"
+    problem             what keeps it from doing as asked (the driver absent, too hot, shorted, shut down; the position
+                        lost), "" when nothing does; watched, a warning
     rpm                 the speed now, read-only, watched
     position            open-loop commanded output degrees from boot or the last re-zero; read-only, watched
     positionValid       whether the open-loop position is still trustworthy; read-only, watched
@@ -143,12 +147,13 @@ Persisted nodes are marked *(p)*. Writes to `/motors` need `User`, except `zeroP
     limitNotice (r)     why the step pulses can't reach limit, and the microsteps that would; "" when they can
     move                action "Move": Turn by degrees; enabled while ready, at moveSpeed and acceleration, within the
                         travel window
-    target              −100 000–100 000°, step 0.1, watched; not stored: 0 at boot; goes there (§5.4)
+    target              "Go to", −100 000–100 000°, step 0.1, watched, a number field (a pixel of a slider would be
+                        more than a turn); not stored: 0 at boot; goes there (§5.4)
     pingPong/           label "Ping-pong"
       on                boolean, watched; not stored: false at boot
       span (p)          "Amplitude", 0.1–3600°, step 15 (90)
-    hold                action "Stop": to 0 — ends a move, a target or ping-pong, ramps down and holds; always available
-    disable             action "Disable": the driver off at once, no hold current (the motor turns freely by hand), halted; a speed other than 0 turns it again, 0 leaves it off (Leo, 2026-12-03: no way to disable a motor in the web UI)
+    hold                action "Stop": to 0 — ends a move, a target or ping-pong, ramps down and holds; always available; ui.style danger
+    disable             action "Disable all", asks first: the drivers share EN (§3), so every motor's driver is off at once, no hold current (they turn freely by hand), and halted; a speed other than 0 turns it again, 0 leaves it off (Leo, 2026-12-03: no way to disable a motor in the web UI)
     zeroPosition        Admin action: assign the held shaft's current position to 0°; enabled while holding; ends a target
     mechanics/ (p)      Admin, collapsed: ratio (0.001–1000, 1), stepsPerTurn (1–1000, 200),
                         travelMin, travelMax (−100 000–100 000°, −3600 and 3600)
@@ -167,7 +172,7 @@ Persisted nodes are marked *(p)*. Writes to `/motors` need `User`, except `zeroP
 
 ## 7. Interface
 
-TesserUI's interface, served by the device, its first page from `Views` (`views.cpp`), the menu's "Overview": one card per motor — its speed as a full-width slider (dead while its driver is absent), the speed now, the position and the state in tiles below it, a row with its target (Go to), ping-pong's switch and its Amplitude (§5.4), and its Stop; then Stop all. The rest is TesserUI's tree view.
+TesserUI's interface, served by the device, its first page from `Views` (`views.cpp`), the menu's "Overview": Stop all first, on the screen without scrolling, then one card per motor (2026-12-29, after a review of the motor screens) — its state, what controls it and its Stop; its `problem` and `limitNotice` as warnings when there is one; its speed as a full-width slider (dead while its driver is absent); the speed now and the position; a row with its target (Go to), ping-pong's switch and its Amplitude (§5.4). An open load isn't a `problem`: the chip's flag is unreliable at standstill and at speed; it stays on the driver's page. The rest is TesserUI's tree view.
 
 A motor's page (`/motors/n`) keeps the motor: `Speed`, then `State`, the speed now, the position and `Position valid`, `Ready`, the one `Move speed`, `Acceleration` and `Limit` every move obeys, then `Turn by` degrees → **Move**, greyed unless `ready`, the `target`, and `Ping-pong` (its switch and `Amplitude`) (2026-11-25, at Leo's ask: the page used to repeat a speed and an acceleration into each action, under sliders that wrapped). The step and direction generator's internals are no longer on it: they are the drive's, under `/drivers/n/step`. The state belongs beside the page's title, as a badge, which TesserUI has no hint for yet (§9).
 
