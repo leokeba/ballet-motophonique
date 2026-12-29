@@ -3,9 +3,8 @@
 // without a board (DESIGN section 10): TesserUI's web/scripts/device.mjs serves
 // it with --exe. device.mjs runs it with --clients: each line is "<client>
 // <envelope>", and client 0 carries the HTTP requests (TesserUI's
-// test/demo_main.cpp does the same). The fake pulse outputs are pumped each
-// tick, as the platform's chunked refill of the pulse queue would be on a
-// board.
+// test/demo_main.cpp does the same). The fake pulse outputs play in real
+// time. DEMO_FAULTS=1 in the environment gives motor 2's driver faults.
 #include <errno.h>
 #include <poll.h>
 #include <stdio.h>
@@ -83,6 +82,7 @@ int main(int argc, char** argv) {
     motion.add(group);
     for (int i = 0; i < kMotors; i++) {
         chip[i].stepDir = true;
+        chip[i].powerOn();  // reads the strap
         chip[i].attach(bus, kChipSelect[i]);
         driver[i].settings.microsteps = motophonique::kFactoryMicrosteps;
         if (!group.add(stepper[i])) return 1;
@@ -101,8 +101,13 @@ int main(int argc, char** argv) {
     // A check page, not the device's own: the motors side by side, as a show's
     // view of them would be (TesserUI's #/v/motors), for screenshots.
     views.page("motors", "Motors, side by side").icon("motor").node("/motors/1").node("/motors/2");
-    views.page("drivers", "Drivers, side by side").icon("motor").node("/drivers/1").node("/drivers/2");
     motion.begin();
+    if (getenv("DEMO_FAULTS")) {
+        // Motor 2's driver: a short to ground, hot, an open load, no motor supply.
+        chip[1].regs[0x6F] |= (1u << 27) | (1u << 26) | (1u << 29);
+        chip[1].regs[0x6F] &= ~(1u << 31);  // not at standstill: an open load counts while it turns
+        chip[1].regs[0x01] |= 1u << 2;
+    }
 
     fprintf(stderr, "app demo node: %d step/dir motors on TMC5160s%s\n", kMotors, clients ? ", --clients" : "");
 
@@ -157,7 +162,11 @@ int main(int argc, char** argv) {
         nowMs += 20;
         fake::now = static_cast<uint64_t>(nowMs) * 1000;
         motion.step(fake::now);
-        for (auto& o : output) o.pump(8192);  // the platform's chunked refill of the pulse queue
+        // The pulses 20 ms play at the speed now, as a board's output would.
+        for (int i = 0; i < kMotors; i++) {
+            const float speed = stepper[i].actualVelocity();
+            output[i].pump(1 + static_cast<size_t>((speed < 0 ? -speed : speed) * 0.02f));
+        }
         api.poll(nowMs);
     }
     byId.clear();

@@ -134,10 +134,10 @@ Persisted nodes are marked *(p)*. Writes to `/motors` need `User`, except `zeroP
     state               stopped | absent | settling | running | stopping | holding | moving | pingPong | halted, watched
     mode                what the motor follows, the last written: none | speed | target | pingPong | move, watched;
                         label "Controlled by"
-    problem             what keeps it from doing as asked (the driver absent, too hot, shorted, shut down; the position
-                        lost), "" when nothing does; watched, a warning
+    problem             everything wrong with it, a sentence each (§7), "" when nothing is; watched, a warning
     rpm                 the speed now, read-only, watched
-    position            open-loop commanded output degrees from boot or the last re-zero; read-only, watched
+    position            open-loop commanded output degrees from boot or the last re-zero, as it turns (TesserMotion's livePosition256());
+                        read-only, watched
     positionValid       whether the open-loop position is still trustworthy; read-only, watched
     ready               stopped or holding (a reached target too), speed 0, position known: what Move waits for;
                         read-only, watched, ui.widget led
@@ -159,11 +159,11 @@ Persisted nodes are marked *(p)*. Writes to `/motors` need `User`, except `zeroP
                         travelMin, travelMax (−100 000–100 000°, −3600 and 3600)
     start/ (p)          Admin, collapsed: settle (0–10000 ms, 300), coast (0–60000 ms, 10000)
 /drivers                label "Motor drivers", group "Hardware"
-  1 … n/                TesserMotion's driver tree: config, chopper, pwm, ramp, status, registers and map;
-                        claimed by the motor at begin(): enabled, velocity, target and stop are readouts, the ramp hidden
+  1 … n/                label "Motor n driver"; the list is an index (ui.page), a driver a page. TesserMotion's driver tree: config, chopper, pwm, ramp, status, registers and map;
+                        claimed by the motor at begin(): enabled is a readout; velocity, target, stop and the ramp are hidden
     step/               TesserMotion's step and direction generator's tree: commandedPosition256, moveState,
                         actualVelocity, pulseOutputReady, pulseStartFailures, owner, claimed and its settings;
-                        claimed by the motor too, so its controls are readouts
+                        claimed by the motor too, so its controls are hidden; collapsed
 /motion                 the control loop's statistics, group "Hardware"
 /part                   TesserKIT's timeline: this controller's part of the master's recording (§5.5)
 /peers                  the controllers nearby (UDP, NowTP)
@@ -172,9 +172,11 @@ Persisted nodes are marked *(p)*. Writes to `/motors` need `User`, except `zeroP
 
 ## 7. Interface
 
-TesserUI's interface, served by the device, its first page from `Views` (`views.cpp`), the menu's "Overview": Stop all first, on the screen without scrolling, then one card per motor (2026-12-29, after a review of the motor screens) — its state, what controls it and its Stop; its `problem` and `limitNotice` as warnings when there is one; its speed as a full-width slider (dead while its driver is absent); the speed now and the position; a row with its target (Go to), ping-pong's switch and its Amplitude (§5.4). An open load isn't a `problem`: the chip's flag is unreliable at standstill and at speed; it stays on the driver's page. The rest is TesserUI's tree view.
+TesserUI's interface, served by the device, its first page from `Views` (`views.cpp`), the menu's "Overview": Stop all first, on the screen without scrolling, then one card per motor (2026-12-29, after a review of the motor screens) — its state, what controls it and its Stop; its `problem` and `limitNotice` as warnings when there is one; its speed as a full-width slider (dead while its driver is absent); the speed now and the position; rows with its target (Go to) and its Move speed, ping-pong's switch and its Amplitude (§5.4).
 
-A motor's page (`/motors/n`) keeps the motor: `Speed`, then `State`, the speed now, the position and `Position valid`, `Ready`, the one `Move speed`, `Acceleration` and `Limit` every move obeys, then `Turn by` degrees → **Move**, greyed unless `ready`, the `target`, and `Ping-pong` (its switch and `Amplitude`) (2026-11-25, at Leo's ask: the page used to repeat a speed and an acceleration into each action, under sliders that wrapped). The step and direction generator's internals are no longer on it: they are the drive's, under `/drivers/n/step`. The state belongs beside the page's title, as a badge, which TesserUI has no hint for yet (§9).
+**`problem`** (Leo, 2026-12-29: every important driver error on the motors' cards, without reading the drivers' trees, which are big) is one text the controller makes from the driver's status, so the Overview and a motor's page subscribe to `/motors` alone: the driver absent, or its answers garbled; no motor supply (the charge pump's undervoltage); a short to ground, or to the supply; too hot, or getting there; its output shut down by one of these before (latched until enabled again); an open load; its power lost, or its answers for a while, which stopped the motor; the step pulses not started; the position lost. An open load is believed once the chip's flag is steady for 0.5 s while the motor turns, and then kept until it turns without: the flag means nothing at standstill, and can be false at high speed, as the text says. The rest is TesserUI's tree view.
+
+A motor's page (`/motors/n`) keeps the motor, what it does first and what turns it next: `State`, `Controlled by`, the warnings, the speed now and the position; `Speed`, `Go to`, `Turn by` degrees → **Move** (greyed unless `ready`) and the one `Move speed` they obey; then, folded under Advanced, what is set once (`Acceleration`, `Limit`, as numbers: a slider had their useful values in its first few percent) and the flags (`Position valid`, `Ready`). `Ping-pong`, `Mechanics` and `Start` are cards. The settings stay beside the motor's other values rather than in an object, since the master reads and maps them by those paths (§5.4). The drivers are an index, each on its own page: its settings and faults, the rest under Advanced (TesserMotion). The state belongs beside the page's title, as a badge, which TesserUI has no hint for yet (§9).
 
 ## 8. Persistence, first flash and updates
 

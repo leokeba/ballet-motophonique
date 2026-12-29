@@ -573,7 +573,7 @@ TEST(a_problem_is_said_and_goes_away) {
     CHECK(r.motor.problem().find("getting too hot") != std::string::npos);
     status = clear | (1u << 27);
     r.tick(20);
-    CHECK(r.motor.problem().find("short circuit") != std::string::npos);
+    CHECK(r.motor.problem().find("Short circuit to ground") != std::string::npos);
     status = clear;
     r.tick(20);
     CHECK_EQ(r.motor.problem(), std::string());
@@ -592,4 +592,86 @@ TEST(a_problem_is_said_and_goes_away) {
     r.chip.powered = false;
     r.tick(20);
     CHECK(r.motor.problem().find("doesn't answer") != std::string::npos);
+}
+
+TEST(every_problem_is_listed) {
+    ChoreoRig r;
+    r.tick(20);
+    r.chip.regs[0x6F] |= (1u << 27) | (1u << 25);  // a short to ground, too hot
+    r.chip.regs[0x01] |= 1u << 2;                  // GSTAT: the charge pump's undervoltage
+    r.tick(40);
+    const std::string all = r.get("/motors/1/problem");
+    CHECK(all.find("no motor supply") != std::string::npos);
+    CHECK(all.find("Short circuit to ground") != std::string::npos);
+    CHECK(all.find("too hot and shut") != std::string::npos);
+}
+
+TEST(an_open_load_is_believed_while_turning_only) {
+    ChoreoRig r;
+    const uint32_t kOpen = 1u << 29, kStandstill = 1u << 31;  // DRV_STATUS: ola, stst
+    uint32_t& status = r.chip.regs[0x6F];
+    auto turn = [&r](int ticks) {
+        for (int i = 0; i < ticks; ++i) {
+            r.output.pump(500);
+            r.tick();
+        }
+    };
+    status |= kOpen | kStandstill;  // at standstill the flag says nothing
+    r.tick(100);
+    CHECK_EQ(r.motor.problem(), std::string());
+
+    CHECK(r.set("/motors/1/speed", "30") == tesser::Status::Ok);
+    status &= ~(kOpen | kStandstill);
+    turn(20);
+    status |= kOpen;
+    turn(10);  // 0.2 s: a blink
+    CHECK_EQ(r.motor.problem(), std::string());
+    turn(30);
+    CHECK(r.motor.problem().find("Open load") != std::string::npos);
+    // Kept once stopped, gone once it turns without.
+    status = (status & ~kOpen) | kStandstill;
+    CHECK(r.set("/motors/1/speed", "0") == tesser::Status::Ok);
+    turn(100);
+    CHECK(r.motor.problem().find("Open load") != std::string::npos);
+    CHECK(r.set("/motors/1/speed", "30") == tesser::Status::Ok);
+    status &= ~kStandstill;
+    turn(60);
+    CHECK_EQ(r.motor.problem(), std::string());
+}
+
+TEST(a_driver_that_lost_its_power_stops_its_motor_and_says_so) {
+    ChoreoRig r;
+    CHECK(r.set("/motors/1/speed", "30") == tesser::Status::Ok);
+    r.tick(10);
+    CHECK(r.motor.state() == ChoreoState::Running);
+    r.chip.powerOn();
+    r.tick(100);
+    CHECK(r.motor.state() == ChoreoState::Halted);
+    CHECK(r.motor.problem().find("lost its power") != std::string::npos);
+    CHECK(r.motor.problem().find("Position lost") != std::string::npos);
+    // Written again, it turns again.
+    CHECK(r.set("/motors/1/speed", "30") == tesser::Status::Ok);
+    r.tick(20);
+    CHECK(r.motor.state() == ChoreoState::Running);
+    CHECK(r.driver.enabled());
+    CHECK(r.motor.problem().find("lost its power") == std::string::npos);
+    // Disabled on purpose isn't a problem of the driver.
+    r.motor.stop();
+    r.tick(5);
+    CHECK(r.motor.problem().find("driver") == std::string::npos);
+}
+
+TEST(the_position_follows_a_turning_motor) {
+    ChoreoRig r;
+    CHECK(r.set("/motors/1/speed", "60") == tesser::Status::Ok);
+    float last = 0;
+    for (int i = 0; i < 5; ++i) {
+        for (int j = 0; j < 10; ++j) {
+            r.output.pump(1000);
+            r.tick();
+        }
+        CHECK(r.motor.state() == ChoreoState::Running);
+        CHECK(r.motor.position() > last);
+        last = r.motor.position();
+    }
 }

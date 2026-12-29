@@ -125,8 +125,10 @@ public:
     float speed();
     State state();
     Mode mode();
-    // What keeps the motor from doing as asked: its driver absent or shut
-    // down, the position lost; "" when nothing does.
+    // Everything wrong with the motor, a sentence each: its driver's faults
+    // (absent, a short, too hot, no motor supply, an open load, its power
+    // lost), its pulses, its position lost; "" when nothing is. Read here so
+    // that a page of motors doesn't need the drivers' trees.
     std::string problem();
     float rpm();  // the speed now, as the driver ramps it
     // The fastest the step generator's pulses turn it, rpm of output, at the
@@ -168,7 +170,12 @@ private:
     enum class Program : uint8_t { None, Move, PingPong, Target };
     void endProgram();  // brakes a running segment, then holds
     void enterProgram(Program program);
-    float positionDegrees() const;  // under the lock
+    float degrees(int64_t position256) const;  // under the lock
+    float positionDegrees() const;  // where the last train started; under the lock
+    // Under the lock, each tick: what the driver's faults need remembered.
+    void watchDriver(uint64_t nowUs);
+    // The driver was disabled underneath.
+    void halted();
     int64_t position256(float degrees) const;
     float programRpm() const;
     float programAcceleration() const;
@@ -211,6 +218,15 @@ private:
     uint64_t retryUntilUs_ = 0;
     bool retrying_ = false;
     std::function<void()> programWritten_;
+    // watchDriver(). The chip's open load flag means something while the
+    // motor turns only: believed once steady for a while, then kept.
+    bool openLoad_ = false;
+    uint64_t openLoadSinceUs_ = 0;  // the flag differs from openLoad_ since
+    // Since the driver was last enabled, and why it then halted by itself.
+    uint32_t resets_ = 0;
+    bool missed_ = false;
+    enum class HaltedBy : uint8_t { Asked, Reset, Lost };
+    HaltedBy haltedBy_ = HaltedBy::Asked;
 };
 
 }  // namespace motophonique

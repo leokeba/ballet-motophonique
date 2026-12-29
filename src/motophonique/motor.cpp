@@ -13,6 +13,8 @@ namespace {
 // A move TesserMotion refuses at rest is tried again each tick for this long
 // before the program gives up.
 constexpr uint64_t kRetryUs = 1000000;
+// The open load flag is believed once steady for this long while turning.
+constexpr uint64_t kOpenLoadUs = 500000;
 // TesserMotion's ceiling on a finite move's acceleration, µsteps/s².
 constexpr float kMaxMoveAcceleration = 4000000.0f;
 
@@ -127,10 +129,11 @@ void Motor::onProgramWritten(std::function<void()> callback) {
     programWritten_ = std::move(callback);
 }
 
-float Motor::positionDegrees() const {
-    if (!stepper_) return 0;
+float Motor::positionDegrees() const { return stepper_ ? degrees(stepper_->commandedPosition256()) : 0; }
+
+float Motor::degrees(int64_t position256) const {
     float ratio = settings.ratio > 0 ? settings.ratio : 1;
-    return static_cast<float>(static_cast<double>(stepper_->commandedPosition256()) * 360.0 * ratio /
+    return static_cast<float>(static_cast<double>(position256) * 360.0 * ratio /
                               (static_cast<double>(tessermotion::StepDirMotor::kPositionUnitsPerFullStep) *
                                static_cast<double>(settings.stepsPerTurn)));
 }
@@ -361,7 +364,7 @@ void Motor::runProgram(uint64_t nowUs) {
 
 float Motor::position() {
     Guard g(lock());
-    return positionDegrees();
+    return stepper_ ? degrees(stepper_->livePosition256()) : 0;
 }
 
 bool Motor::positionValid() {
@@ -402,19 +405,63 @@ Motor::Mode Motor::mode() {
 }
 
 std::string Motor::problem() {
+    using tessermotion::TmcError;
     Guard g(lock());
-    if (!drive_.present()) return "The driver doesn't answer: check its power and wiring";
-    if (chip_) {
-        tessermotion::TmcDriver::Status s = chip_->status();
-        if (s.shortToGround || s.shortToSupply) return "The driver found a short circuit: check the motor's wires";
-        if (s.overtemperature) return "The driver is too hot and shut its output down";
-        if (s.driverError) return "The driver shut its output down";
-        if (s.overtemperatureWarning) return "The driver is getting too hot: lower its currents or cool it";
+    std::string all;
+    auto say = [&all](const char* text) {
+        if (!all.empty()) all += ". ";
+        all += text;
+    };
+    tessermotion::TmcDriver::Status s;
+    if (chip_) s = chip_->status();
+    if (!drive_.present()) {
+        say(s.lastError == TmcError::WrongVersion ? "The driver's answers are garbled, or it is another chip: check its wiring"
+                                                  : "The driver doesn't answer: check its power and wiring");
+    } else if (chip_) {
+        if (s.undervoltage) say("The driver has no motor supply, or too low: check the motor power");
+        if (s.shortToGround) say("Short circuit to ground: check the motor's wires, then Disable all to clear it");
+        if (s.shortToSupply) say("Short circuit to the supply or between coils: check the motor's wires, then Disable all to clear it");
+        if (s.overtemperature) {
+            say("The driver is too hot and shut its output down");
+        } else if (s.overtemperatureWarning) {
+            say("The driver is getting too hot: lower its currents or cool it");
+        }
+        // The chip's summary of a short or the heat; alone, it is what
+        // stopped it before.
+        if (s.driverError && !s.shortToGround && !s.shortToSupply && !s.overtemperature) {
+            say("The driver shut its output down after a short circuit or overheating");
+        }
+        if (openLoad_) say("Open load: a motor coil may be disconnected (can be a false alarm at high speed)");
     }
+    if (state_ == State::Halted && haltedBy_ == HaltedBy::Reset) say("The driver lost its power and stopped the motor");
+    if (state_ == State::Halted && haltedBy_ == HaltedBy::Lost) say("The driver stopped answering for a while and stopped the motor");
+    if (stepper_ && !stepper_->pulseOutputReady()) say("The step pulses didn't start: restart the controller");
     if (stepper_ && !stepper_->commandedPositionValid()) {
-        return "Position lost, the motor was interrupted: Go to and Ping-pong wait until Re-zero, on the motor's page";
+        say("Position lost, the motor was interrupted: Go to and Ping-pong wait until Re-zero, on the motor's page");
     }
-    return std::string();
+    return all;
+}
+
+void Motor::watchDriver(uint64_t nowUs) {
+    if (!chip_) return;
+    tessermotion::TmcDriver::Status s = chip_->status();
+    if (!s.present) missed_ = true;
+    bool turning = s.present && drive_.enabled() && !s.standstill && drive_.actualVelocity() != 0;
+    if (!turning || s.openLoad == openLoad_) {
+        openLoadSinceUs_ = nowUs;
+    } else if (nowUs - openLoadSinceUs_ >= kOpenLoadUs) {
+        openLoad_ = s.openLoad;
+    }
+}
+
+void Motor::halted() {
+    program_ = Program::None;
+    segmentStarted_ = false;
+    state_ = State::Halted;
+    haltedBy_ = !chip_ ? HaltedBy::Asked
+                : chip_->status().resets != resets_ ? HaltedBy::Reset
+                : missed_ ? HaltedBy::Lost
+                          : HaltedBy::Asked;
 }
 
 float Motor::rpm() {
@@ -491,6 +538,7 @@ void Motor::begin() {
 void Motor::update(uint64_t nowUs) {
     // The driver's ramp follows the motor's acceleration, in its units.
     drive_.ramp.acceleration = fabsf(microstepsPerSecond(settings.acceleration));
+    watchDriver(nowUs);
     float to = turnSpeed();
     bool turn = to != 0 || program_ != Program::None;
     if (!booted_) {
@@ -526,14 +574,15 @@ void Motor::update(uint64_t nowUs) {
             }
             if (blocked_ || nowUs < coastUntilUs_) return;  // blocked, or still coasting
             drive_.enable(true);
+            haltedBy_ = HaltedBy::Asked;
+            missed_ = false;
+            if (chip_) resets_ = chip_->status().resets;
             sinceUs_ = nowUs;
             state_ = State::Settling;
             return;
         case State::Settling:
             if (!drive_.enabled()) {
-                program_ = Program::None;
-                segmentStarted_ = false;
-                state_ = State::Halted;
+                halted();
                 return;
             }
             if (!turn) {
@@ -555,9 +604,7 @@ void Motor::update(uint64_t nowUs) {
         case State::Stopping:
         case State::Holding:
             if (!drive_.enabled()) {
-                program_ = Program::None;
-                segmentStarted_ = false;
-                state_ = State::Halted;
+                halted();
                 return;
             }
             if (program_ != Program::None) {
@@ -598,6 +645,7 @@ void Motor::stop() {
     retrying_ = false;
     drive_.enable(false);
     state_ = State::Halted;
+    haltedBy_ = HaltedBy::Asked;
 }
 
 }  // namespace motophonique

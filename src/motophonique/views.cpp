@@ -9,7 +9,7 @@ namespace {
     {"Motor " #n,                "/motors/" #n "/speed",        "/motors/" #n "/rpm",    "/motors/" #n "/state", \
      "/motors/" #n "/position",  "/motors/" #n "/target",       "/motors/" #n "/pingPong/on",                    \
      "/motors/" #n "/pingPong/span", "/motors/" #n "/hold", "/motors/" #n "/limitNotice",               \
-     "/motors/" #n "/mode", "/motors/" #n "/problem"}
+     "/motors/" #n "/mode", "/motors/" #n "/problem", "/motors/" #n "/moveSpeed"}
 struct Paths {
     const char* label;
     const char* speed;
@@ -23,6 +23,7 @@ struct Paths {
     const char* limitNotice;
     const char* mode;
     const char* problem;
+    const char* moveSpeed;
 };
 const Paths kPaths[Motors::kMax] = {MOTOPHONIQUE_PATHS(1), MOTOPHONIQUE_PATHS(2), MOTOPHONIQUE_PATHS(3),
                                     MOTOPHONIQUE_PATHS(4), MOTOPHONIQUE_PATHS(5), MOTOPHONIQUE_PATHS(6),
@@ -50,8 +51,8 @@ void addViews(tesserui::Views& views, const Motors& motors) {
         card.row()
             .widget("readout", kPaths[i].rpm, "Now")
             .widget("readout", kPaths[i].position, "Position");
+        card.row().widget("number", kPaths[i].target, "Go to").widget("number", kPaths[i].moveSpeed, "Move speed");
         card.row()
-            .widget("number", kPaths[i].target, "Go to")
             .widget("toggle", kPaths[i].pingPongOn, "Ping-pong")
             .widget("number", kPaths[i].pingPongSpan, "Amplitude");
     }
