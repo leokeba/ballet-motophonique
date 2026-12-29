@@ -9,7 +9,8 @@ namespace {
     {"Motor " #n,                "/motors/" #n "/speed",        "/motors/" #n "/rpm",    "/motors/" #n "/state", \
      "/motors/" #n "/position",  "/motors/" #n "/target",       "/motors/" #n "/pingPong/on",                    \
      "/motors/" #n "/pingPong/span", "/motors/" #n "/hold", "/motors/" #n "/limitNotice",               \
-     "/motors/" #n "/mode", "/motors/" #n "/problem", "/motors/" #n "/moveSpeed"}
+     "/motors/" #n "/mode", "/motors/" #n "/problem", "/motors/" #n "/moveSpeed",                 \
+     "/motors/" #n, "/drivers/" #n}
 struct Paths {
     const char* label;
     const char* speed;
@@ -24,6 +25,8 @@ struct Paths {
     const char* mode;
     const char* problem;
     const char* moveSpeed;
+    const char* page;
+    const char* driver;
 };
 const Paths kPaths[Motors::kMax] = {MOTOPHONIQUE_PATHS(1), MOTOPHONIQUE_PATHS(2), MOTOPHONIQUE_PATHS(3),
                                     MOTOPHONIQUE_PATHS(4), MOTOPHONIQUE_PATHS(5), MOTOPHONIQUE_PATHS(6),
@@ -55,6 +58,9 @@ void addViews(tesserui::Views& views, const Motors& motors) {
         card.row()
             .widget("toggle", kPaths[i].pingPongOn, "Ping-pong")
             .widget("number", kPaths[i].pingPongSpan, "Amplitude");
+        // The rest is a tap away: the moves, the re-zero and the settings, and
+        // the driver's currents and microsteps. Links read nothing of either.
+        card.row().widget("link", kPaths[i].page, "More controls").widget("link", kPaths[i].driver, "Driver");
     }
 }
 
