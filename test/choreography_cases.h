@@ -6,6 +6,8 @@
 // pulse output, with TesserMotion's velocity counting (4dde0a6).
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <string>
 
 #include "rig.h"
@@ -483,4 +485,49 @@ TEST(a_speed_takes_over_a_target_without_stopping) {
     CHECK(r.motor.state() == ChoreoState::Holding);
     CHECK(r.motor.positionValid());
     CHECK(r.motor.position() > 0);
+}
+
+// The step pulses' highest rate (docs/DESIGN.md section 5.1): the factory
+// microsteps reach the factory limit; finer ones don't, and the motor says so.
+TEST(the_factory_microsteps_reach_the_factory_limit) {
+    ChoreoRig r;
+    r.driver.settings.microsteps = motophonique::kFactoryMicrosteps;
+    r.tick();
+    CHECK(near(r.motor.reachableRpm(), 120, 0.01));
+    CHECK_EQ(r.motor.limitNotice(), std::string());
+    CHECK(r.set("/motors/1/speed", "120") == tesser::Status::Ok);
+    float fastest = 0;
+    for (int i = 0; i < 400; ++i) {
+        r.output.pump(20000);
+        r.tick();
+        fastest = std::max(fastest, r.motor.rpm());
+    }
+    CHECK(near(fastest, 120, 0.5));
+}
+
+TEST(a_limit_the_pulses_cant_reach_is_said) {
+    ChoreoRig r;  // 256 microsteps
+    r.tick();
+    CHECK(near(r.motor.reachableRpm(), 60, 0.01));
+    CHECK_EQ(r.get("/motors/1/limitNotice"),
+             "\"60 rpm at most, not 120, with 256 microsteps: set 128 in Motor drivers to reach it\"");
+
+    // As fast as the limit asks, no more: 1000 rpm needs 8.
+    CHECK(r.set("/motors/1/limit", "1000") == tesser::Status::Ok);
+    CHECK(r.motor.limitNotice().find("set 8 in") != std::string::npos);
+    CHECK(r.set("/motors/1/limit", "60") == tesser::Status::Ok);
+    CHECK_EQ(r.motor.limitNotice(), std::string());
+
+    // Gearing 100:1: 0.6 rpm out at 256, 153.6 at full steps.
+    r.motor.settings.ratio = 0.01f;
+    r.tick();
+    CHECK(r.motor.limitNotice().find("set 2 in") != std::string::npos);
+    CHECK(r.set("/motors/1/limit", "200") == tesser::Status::Ok);
+    CHECK(r.motor.limitNotice().find("lower the limit") != std::string::npos);
+}
+
+TEST(a_drive_that_makes_its_own_steps_has_no_highest_rate) {
+    Rig r;
+    CHECK(std::isinf(r.motor[0].reachableRpm()));
+    CHECK_EQ(r.motor[0].limitNotice(), std::string());
 }

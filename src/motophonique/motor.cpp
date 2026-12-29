@@ -1,6 +1,7 @@
 #include "motophonique/motor.h"
 
 #include <math.h>
+#include <stdio.h>
 
 namespace motophonique {
 
@@ -389,6 +390,35 @@ float Motor::rpm() {
     Guard g(lock());
     float perRpm = microstepsPerSecond(1);
     return perRpm != 0 ? drive_.actualVelocity() / perRpm : 0;
+}
+
+float Motor::reachableRpm() {
+    Guard g(lock());
+    float perRpm = fabsf(microstepsPerSecond(1));
+    float most = stepper_ ? stepper_->settings.maxSpeed : 0;
+    return perRpm > 0 && isfinite(most) && most > 0 ? most / perRpm : INFINITY;
+}
+
+std::string Motor::limitNotice() {
+    Guard g(lock());
+    float limit = fabsf(settings.limit);
+    float reach = reachableRpm();
+    // A part in a thousand is rounding.
+    if (!isfinite(limit) || limit <= reach * 1.001f) return std::string();
+    // The finest microsteps that reach it.
+    int now = drive_.microsteps();
+    int fit = now;
+    while (fit > 0 && limit > reach * static_cast<float>(now) / static_cast<float>(fit) * 1.001f) fit /= 2;
+    char text[160];
+    int n = snprintf(text, sizeof(text), "%.4g rpm at most, not %.4g, with %d microsteps", static_cast<double>(reach),
+                     static_cast<double>(limit), now);
+    size_t at = n > 0 ? static_cast<size_t>(n) : 0;
+    if (fit > 0) {
+        snprintf(text + at, sizeof(text) - at, ": set %d in Motor drivers to reach it", fit);
+    } else {
+        snprintf(text + at, sizeof(text) - at, ", nor with fewer: lower the limit");
+    }
+    return text;
 }
 
 float Motor::microstepsPerSecond(float rpm) const {

@@ -8,7 +8,7 @@ namespace {
 #define MOTOPHONIQUE_PATHS(n)                                                                                   \
     {"Motor " #n,                "/motors/" #n "/speed",        "/motors/" #n "/rpm",    "/motors/" #n "/state", \
      "/motors/" #n "/position",  "/motors/" #n "/target",       "/motors/" #n "/pingPong/on",                    \
-     "/motors/" #n "/pingPong/span", "/motors/" #n "/hold"}
+     "/motors/" #n "/pingPong/span", "/motors/" #n "/hold", "/motors/" #n "/limitNotice"}
 struct Paths {
     const char* label;
     const char* speed;
@@ -19,6 +19,7 @@ struct Paths {
     const char* pingPongOn;
     const char* pingPongSpan;
     const char* hold;
+    const char* limitNotice;
 };
 const Paths kPaths[Motors::kMax] = {MOTOPHONIQUE_PATHS(1), MOTOPHONIQUE_PATHS(2), MOTOPHONIQUE_PATHS(3),
                                     MOTOPHONIQUE_PATHS(4), MOTOPHONIQUE_PATHS(5), MOTOPHONIQUE_PATHS(6),
@@ -37,6 +38,7 @@ void addViews(tesserui::Views& views, const Motors& motors) {
         // speed is dead.
         auto& card = page.card(kPaths[i].label);
         card.widget("slider", kPaths[i].speed).hint("enabledWhen", "state!=absent");
+        card.node(kPaths[i].limitNotice);
         card.row()
             .widget("readout", kPaths[i].rpm, "Now")
             .widget("readout", kPaths[i].position, "Position")

@@ -114,8 +114,10 @@ extern "C" void app_main() {
         ESP_ERROR_CHECK(stepDirGroup.add(stepDirMotors[i]) ? ESP_OK : ESP_ERR_INVALID_STATE);
     }
 
-    // The TMC5160 supplies the driver's resolution; the ESP32 generates STEP.
-    for (int i = 0; i < board::kMotors; ++i) drivers[i].settings.microsteps = 256;
+    // The ESP32 generates STEP, 51,200 pulses/s at most: 128 microsteps are
+    // the finest that reach the factory limit, 120 rpm (docs/DESIGN.md section
+    // 5.1). The TMC5160 interpolates to 256 either way.
+    for (int i = 0; i < board::kMotors; ++i) drivers[i].settings.microsteps = motophonique::kFactoryMicrosteps;
 
     // The application sets the requested velocity before the step generator
     // consumes it; the group owns the shared active-low enable line.

@@ -97,6 +97,13 @@ void describe(Object& o, Motor& m) {
         .unit("rpm")
         .persist()
         .doc("The fastest the motor turns, either way, whatever speed is asked");
+    o.value("limitNotice", [&m] { return m.limitNotice(); })
+        .label("Limit not reached")
+        .watch()
+        .ui("style", "warning")
+        .ui("visibleWhen", "limitNotice!=")
+        .doc("The step pulses have a highest rate (the driver's Step and direction, maxSpeed): each halving of "
+             "the microsteps doubles the speed it gives. Empty when the limit is within it");
 
     o.action("move", [&m](const MoveRequest& request) -> tesser::Check {
          if (m.moveDegrees(request.degrees, m.settings.moveSpeed, m.settings.acceleration)) return tesser::Check::ok();

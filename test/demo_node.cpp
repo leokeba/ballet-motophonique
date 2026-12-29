@@ -84,7 +84,7 @@ int main(int argc, char** argv) {
     for (int i = 0; i < kMotors; i++) {
         chip[i].stepDir = true;
         chip[i].attach(bus, kChipSelect[i]);
-        driver[i].settings.microsteps = 256;
+        driver[i].settings.microsteps = motophonique::kFactoryMicrosteps;
         if (!group.add(stepper[i])) return 1;
         motion.add(driver[i]);
         motion.add(motor[i]);

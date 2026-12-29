@@ -15,6 +15,7 @@
 #include <stdint.h>
 
 #include <functional>
+#include <string>
 #include <utility>
 
 #include "tessermotion/motion.h"
@@ -22,6 +23,12 @@
 #include "tessermotion/tmc2209.h"
 
 namespace motophonique {
+
+// For a drive whose steps are pulses, at most 51,200 a second (TesserMotion's
+// StepDirMotor): the finest that turn a 200-step motor at the factory limit,
+// 120 rpm. Coarser would reach further, but the 30 or so pulses queued ahead
+// of a change are then more degrees: 0.4 here, 3.4 at 16.
+constexpr uint16_t kFactoryMicrosteps = 128;
 
 class Motor : public tessermotion::Part {
 public:
@@ -115,6 +122,13 @@ public:
     float speed();
     State state();
     float rpm();  // the speed now, as the driver ramps it
+    // The fastest the step generator's pulses turn it, rpm of output, at the
+    // microsteps and gearing in effect (its settings.maxSpeed); infinity for
+    // a drive that makes its own steps.
+    float reachableRpm();
+    // Why `limit` can't be reached, and the microsteps that would; "" when
+    // it can.
+    std::string limitNotice();
 
     // The driver's velocity for `rpm`, in µsteps/s, at the microsteps in
     // effect (also rpm/s to µsteps/s²): the driver keeps the speed through
